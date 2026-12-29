@@ -20,7 +20,7 @@ sealed class GameGate
     }
 }
 
-sealed class Events
+sealed partial class Events
 {
     static readonly Regex Stamp = new Regex(@"^([01]?[0-9]|2[0-3]):([0-5][0-9])(?::([0-5][0-9]))? ");
     static readonly Regex Space = new Regex(@"\s+");
@@ -38,7 +38,6 @@ sealed class Events
     static readonly Regex Block = new Regex(@"^(?:you block(?:ed)? (?:the |an? )?attack|your attack (?:was |is )?blocked|you (?:deal|take) no damage|your attack (?:deals|causes) no damage)\b");
     static readonly Regex Door = new Regex(@"^you (open|close) the door\b");
     static readonly Regex NoLoot = new Regex(@"^you (?:have )?looted (?:none|nothing|no|0)\b");
-    static readonly Regex Progress = new Regex(@"^you (?:advanced (?:from|to|in)|have advanced|gained a level|earned the achievement|have earned the achievement)\b");
     static readonly Dictionary<string, int> Runes = new Dictionary<string, int>
     {
         { "intense healing", 1004 }, { "ultimate healing", 1005 },
@@ -58,6 +57,7 @@ sealed class Events
     };
 
     readonly Dictionary<string, int> custom = new Dictionary<string, int>(StringComparer.Ordinal);
+    readonly Dictionary<string, int> tracks = new Dictionary<string, int>(StringComparer.Ordinal);
     readonly Dictionary<long, int> history = new Dictionary<long, int>();
     readonly Dictionary<long, int> occurrences = new Dictionary<long, int>();
     readonly Queue<long> order = new Queue<long>();
@@ -80,8 +80,8 @@ sealed class Events
             throw new InvalidDataException("Confira o tamanho e a localização de eventos.txt.");
         try { Parse(catalog, File.ReadLines(file.FullName, new UTF8Encoding(false, true))); }
         catch (DecoderFallbackException) { throw new InvalidDataException("Salve eventos.txt em UTF-8."); }
-        catch (IOException) { throw new InvalidDataException("Não foi possível abrir eventos.txt. Confira o arquivo ou pule o Server Log."); }
-        catch (UnauthorizedAccessException) { throw new InvalidDataException("Sem acesso a eventos.txt. Confira as permissões ou pule o Server Log."); }
+        catch (IOException) { throw new InvalidDataException("Não foi possível abrir eventos.txt. Confira o arquivo e tente novamente."); }
+        catch (UnauthorizedAccessException) { throw new InvalidDataException("Sem acesso a eventos.txt. Confira as permissões e tente novamente."); }
     }
 
     internal void Parse(Catalog catalog, IEnumerable<string> lines)
@@ -95,14 +95,30 @@ sealed class Events
             int split = item.IndexOf('|');
             if (split < 1 || item.Length > 240) throw InvalidRule(number);
             string selector = item.Substring(0, split).Trim();
-            bool clip = selector.StartsWith("arquivo:", StringComparison.OrdinalIgnoreCase);
-            if (clip) selector = selector.Substring(8);
             string text = Normalize(item.Substring(split + 1));
-            int id;
-            if (!int.TryParse(selector, out id) || id < 1 || text.Length < 3 ||
-                (clip ? !catalog.LocalClips.ContainsKey(id) : !catalog.Effects.ContainsKey(id)) ||
-                custom.ContainsKey(text)) throw InvalidRule(number);
-            custom.Add(text, clip ? -id : id);
+            string mode = "";
+            int colon = selector.IndexOf(':');
+            if (colon >= 0)
+            {
+                mode = selector.Substring(0, colon).Trim().ToLowerInvariant();
+                if (mode.Length == 0) throw InvalidRule(number);
+                selector = selector.Substring(colon + 1).Trim();
+            }
+            int id, bed;
+            if (!int.TryParse(selector, out id) || id < 0 || text.Length < 3) throw InvalidRule(number);
+            if (mode == "musica" || mode == "música")
+            {
+                int index = -1;
+                if (tracks.ContainsKey(text) || (id != 0 && !catalog.TryTrack(id, out index)))
+                    throw InvalidRule(number);
+                tracks.Add(text, index);
+                continue;
+            }
+            if (custom.ContainsKey(text)) throw InvalidRule(number);
+            if (mode == "ambiente" && catalog.Ambients.TryGetValue(id, out bed)) custom.Add(text, -bed);
+            else if (mode == "arquivo" && catalog.LocalClips.ContainsKey(id)) custom.Add(text, -id);
+            else if (mode.Length == 0 && catalog.Effects.ContainsKey(id)) custom.Add(text, id);
+            else throw InvalidRule(number);
         }
     }
 
@@ -126,19 +142,24 @@ sealed class Events
         latest = -1;
         last.Clear();
         health = -1;
+        WeaponId = 0;
+        battleAttack = 0;
+        notices.Clear();
+        noticesPrimed = false;
     }
 
     public int Health(double fraction, double time)
     {
         bool lost = fraction >= 0 && health >= 0 && health - fraction >= .003;
         health = fraction;
-        return lost && Fresh(2008, time) ? 2008 : 0;
+        return lost && Fresh(2008, time) ? (battleAttack == 0 ? 2008 : battleAttack) : 0;
     }
 
     bool Fresh(int group, double time)
     {
         double prior;
-        if (last.TryGetValue(group, out prior) && time - prior < (group == 2008 ? .32 : .18)) return false;
+        double gap = group == 2771 || group == 2772 ? 1.5 : group == 2008 ? .32 : .18;
+        if (last.TryGetValue(group, out prior) && time - prior < gap) return false;
         last[group] = time;
         return true;
     }
@@ -157,18 +178,18 @@ sealed class Events
             var stamp = Stamp.Match(line);
             if (!stamp.Success) continue;
             string message = line.Substring(stamp.Length);
-            int effect;
-            if (!custom.TryGetValue(message, out effect)) effect = Identify(message);
-            if (effect == 0) continue;
+            int track, eventKey;
+            int effect = Resolve(message, false, out track, out eventKey);
+            if (eventKey == 0) continue;
             int seconds = int.Parse(stamp.Groups[1].Value) * 3600 + int.Parse(stamp.Groups[2].Value) * 60;
             if (stamp.Groups[3].Success) seconds += int.Parse(stamp.Groups[3].Value);
             if (!Older(seconds, newest)) newest = seconds;
 
             // Só o dano recebido pode ter sido tocado pela queda da barra.
-            bool damage = effect >= 2002 && effect <= 2012;
+            bool damage = (effect >= 2002 && effect <= 2012) || (effect >= 100 && effect <= 107);
             bool incoming = damage && message.StartsWith("you lose ", StringComparison.Ordinal);
             int group = damage ? (incoming ? 2008 : 0) : effect;
-            long key = ((long)seconds << 33) | (incoming ? 1L << 32 : 0) | (uint)effect;
+            long key = ((long)seconds << 33) | (incoming ? 1L << 32 : 0) | (uint)eventKey;
             int count, seen;
             occurrences.TryGetValue(key, out count);
             occurrences[key] = ++count;
@@ -179,8 +200,15 @@ sealed class Events
                 if (order.Count > 96) history.Remove(order.Dequeue());
             }
             history[key] = count;
-            if (emit && primed && !Older(seconds, latest) && seconds == newest &&
-                result.Count < 4 && Fresh(group, time)) result.Add(effect);
+            if (!emit || !primed || Older(seconds, latest) || seconds != newest) continue;
+            if (track != NoTrackChange) MusicIndex = track;
+            if (effect != 0 && result.Count < 4 && Fresh(group, time)) result.Add(effect);
+            if (discoveries != null && message.StartsWith("loot of ", StringComparison.Ordinal))
+            {
+                var loot = Loot.Match(message);
+                if (loot.Success && discoveries.First(loot.Groups[1].Value) &&
+                    result.Count < 4 && Fresh(2771, time)) result.Add(2771);
+            }
         }
         // Compara com o quadro anterior, não com um máximo permanente. Assim,
         // um horário lido errado não bloqueia o resto da sessão.
@@ -197,16 +225,26 @@ sealed class Events
 
     internal static int Identify(string text)
     {
-        if (Progress.IsMatch(text)) return 2772;
+        int notice = Notification(text);
+        if (notice != 0) return notice;
         if (Miss.IsMatch(text)) return 12;
         if (Block.IsMatch(text)) return 20;
         var loot = Loot.Match(text);
-        if (loot.Success) return Death(loot.Groups[1].Value);
+        if (loot.Success)
+        {
+            int sound = CreatureSound(loot.Groups[1].Value);
+            return sound == 0 ? 2632 : sound;
+        }
         if (text.StartsWith("you looted ") || text.StartsWith("you have looted "))
             return NoLoot.IsMatch(text) ? 0 : 2793;
         var door = Door.Match(text);
         if (door.Success) return door.Groups[1].Value == "open" ? 2674 : 2675;
         if (text.StartsWith("you eat ")) return 2803;
+        if (text.StartsWith("you lose ") && Regex.IsMatch(text, @"^you lose " + Amount + @" mana\b"))
+            return 2010;
+        if (Regex.IsMatch(text, @"^you (?:were |have been )?teleported\b")) return 2062;
+        if (text.StartsWith("you are rooted")) return 2065;
+        if (text.StartsWith("you are terrified")) return 2066;
         var use = Use.Match(text);
         if (use.Success)
         {
@@ -256,39 +294,114 @@ sealed class Events
         return 0;
     }
 
-    // A mensagem de saque permite estimar a família da criatura. Não há ID
-    // do monstro nem confirmação de quem desferiu o golpe final.
-    static int Death(string name)
+    // Os nomes visíveis indicam uma família provável, não um ID oficial da criatura.
+    static readonly Dictionary<string, int> Families = BuildFamilies();
+    static Dictionary<string, int> BuildFamilies()
     {
-        if (Regex.IsMatch(name, @"\bdragon\b")) return 2608;
-        if (name.Contains("demon")) return 2607;
-        if (Regex.IsMatch(name, @"\borc\b")) return 2621;
-        if (name.Contains("goblin")) return 2620;
-        if (name.Contains("troll") || name.Contains("cyclops")) return 2617;
-        if (name.Contains("minotaur")) return 2632;
-        if (name.Contains("golem")) return 2606;
-        if (name.Contains("quara")) return 2604;
-        if (name.Contains("deepling")) return 2603;
-        if (Regex.IsMatch(name, @"\bbear\b")) return 2625;
-        if (name.Contains("wolf") || name.Contains("dog")) return 2627;
-        if (Regex.IsMatch(name, @"\b(rat|rabbit|mouse)\b")) return 2626;
-        if (Regex.IsMatch(name, @"\b(lion|tiger)\b")) return 2629;
-        if (name.Contains("slime")) return 2637;
-        if (name.Contains("rotworm") || name.Contains("carrion worm")) return 2641;
-        if (name.Contains("spider") || name.Contains("wasp") || name.Contains("beetle")) return 2640;
-        if (name.Contains("ghost") || name.Contains("phantom")) return 2633;
-        if (name.Contains("skeleton") || name.Contains("zombie") || name.Contains("ghoul") ||
-            name.Contains("vampire") || name.Contains("mummy")) return 2638;
-        if (name.Contains("snake") || name.Contains("lizard")) return 2636;
-        if (name.Contains("hydra") || name.Contains("crocodile")) return 2635;
-        if (name.Contains("frog")) return 2600;
-        if (name.Contains("bird") || name.Contains("chicken")) return 2605;
-        if (Regex.IsMatch(name, @"\b(monkey|ape)\b")) return 2644;
-        if (name.Contains("fire elemental")) return 2611;
-        if (name.Contains("water elemental")) return 2612;
-        if (name.Contains("earth elemental")) return 2609;
-        if (name.Contains("energy elemental")) return 2610;
-        if (Regex.IsMatch(name, @"\bgiant\b")) return 2617;
-        return 2632;
+        var names = new Dictionary<string, int>(StringComparer.Ordinal);
+        Action<int, string> add = (id, list) => {
+            foreach (var word in list.Split(' ')) names.Add(word, id);
+        };
+        add(2600, "frog toad salamander");
+        add(2601, "shark leviathan kraken");
+        add(2602, "crab lobster fish jellyfish seahorse");
+        add(2603, "deepling");
+        add(2604, "quara");
+        add(2605, "bird parrot raven penguin eagle flamingo seagull ostrich owl");
+        add(2606, "golem gargoyle construct automaton");
+        add(2607, "demon diabolic hellspawn devil hellhound");
+        add(2608, "dragon draken wyrm wyvern");
+        add(2616, "pixie nymph fairy faun dryad");
+        add(2617, "troll cyclops ogre");
+        add(2620, "goblin");
+        add(2621, "orc");
+        add(2622, "werewolf werebear werefox wereboar werebadger werehyaena werelion werecrocodile");
+        add(2625, "bear");
+        add(2626, "rat rabbit mouse bat squirrel skunk badger deer hare raccoon");
+        add(2627, "wolf dog hound fox warwolf");
+        add(2628, "elephant mammoth");
+        add(2629, "lion tiger panther lioness puma lynx jaguar");
+        add(2630, "horse pony unicorn");
+        add(2632, "minotaur dwarf elf pirate bandit hunter knight monk warlock smuggler");
+        add(2633, "ghost phantom spectre wraith banshee");
+        add(2634, "carniphila");
+        add(2635, "hydra crocodile alligator");
+        add(2636, "snake lizard cobra serpent");
+        add(2637, "slime");
+        add(2638, "undead skeleton zombie ghoul vampire mummy lich necromancer");
+        add(2640, "spider wasp beetle bug roach larva maggot scarab scorpion centipede ant moth mosquito");
+        add(2641, "rotworm");
+        add(2644, "monkey ape kongra sibang merlkin");
+        add(2742, "pig boar");
+        add(2744, "sheep");
+        add(2769, "chicken");
+        add(2814, "cow bull");
+        add(2815, "cat");
+        return names;
+    }
+
+    public static int CreatureSound(string name)
+    {
+        if (string.IsNullOrWhiteSpace(name) || name.Length > 64) return 0;
+        name = Normalize(name);
+        if (!CreatureLabel.IsMatch(name)) return 0;
+        if (name.StartsWith("a ", StringComparison.Ordinal)) name = name.Substring(2);
+        else if (name.StartsWith("an ", StringComparison.Ordinal)) name = name.Substring(3);
+        else if (name.StartsWith("the ", StringComparison.Ordinal)) name = name.Substring(4);
+        if (name.StartsWith("you ", StringComparison.Ordinal) || name.StartsWith("your ", StringComparison.Ordinal)) return 0;
+        switch (name)
+        {
+            case "earth elemental": return 2609;
+            case "energy elemental": return 2610;
+            case "fire elemental": return 2611;
+            case "water elemental": return 2612;
+            case "sea serpent": case "young sea serpent": return 2601;
+            case "carrion worm": return 2641;
+            case "spit nettle": case "carnivorous plant": case "mandrake": return 2634;
+            case "demon skeleton": return 2638;
+            case "giant": return 2617;
+        }
+        foreach (string word in name.Split(' '))
+        {
+            int id;
+            if (Families.TryGetValue(word, out id)) return id;
+        }
+        return 0;
+    }
+
+    static int MonsterAttack(int sound)
+    {
+        switch (sound)
+        {
+            case 2606: return 107;
+            case 2633: return 106;
+            case 2609: case 2610: case 2611: case 2612: case 2616: return 105;
+            case 2637: return 104;
+            case 2607: case 2622: return 103;
+            case 2601: case 2608: case 2626: case 2627: case 2635:
+            case 2636: case 2640: case 2641: return 102;
+            case 2602: case 2605: case 2625: case 2629: case 2638: case 2815: return 101;
+            case 2617: case 2620: case 2621: case 2632: case 2644: return 100;
+            default: return 0;
+        }
+    }
+
+    // A lista de batalha não informa quem atacou. Com mais de uma espécie ou
+    // uma linha ambígua, o som de dano volta a ser genérico.
+    int battleAttack;
+    public void Battle(IEnumerable<string> lines)
+    {
+        battleAttack = 0;
+        string only = null;
+        foreach (string line in lines)
+        {
+            if (string.IsNullOrWhiteSpace(line)) continue;
+            if (line.Length > 64) return;
+            string label = Normalize(line);
+            if (label == "battle" || label == "battle list" || label == "batalha") continue;
+            if (only != null && only != label) return;
+            only = label;
+        }
+        if (only != null) battleAttack = MonsterAttack(CreatureSound(only));
     }
 }

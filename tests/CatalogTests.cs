@@ -118,11 +118,16 @@ static class CatalogTests
             File.WriteAllBytes(Path.Combine(folder, Item), new byte[0]);
             WriteIndex(index, first, second, song);
             catalog = new Catalog(root);
+            SceneTests.Run(catalog, root);
             Check(catalog.All.Count == 3 && catalog.Effects.Count == 4 &&
                 catalog.Effects[3].Paths.SequenceEqual(new[] { localSecond }),
                 "Os efeitos, as magias e as músicas não foram separados corretamente.");
             Check(catalog.Music.SequenceEqual(new[] { Path.Combine(folder, song) }),
                 "A trilha sonora contém faixas ausentes ou repetidas.");
+            int position;
+            Check(catalog.TrackId(0) == 7 && catalog.TryTrack(8, out position) && position == 0 &&
+                !catalog.TryTrack(9, out position) && catalog.Ambients[3] == 6,
+                "O catálogo confundiu o número da faixa, o arquivo ou o ambiente.");
             Check(catalog.LocalClips.Count == 4 && !catalog.LocalClips.ContainsKey(4) &&
                 catalog.LocalClips[6] == Path.Combine(folder, Ambient) &&
                 catalog.LocalClips[7] == Path.Combine(folder, Item),
@@ -136,6 +141,36 @@ static class CatalogTests
             try { rules.Parse(catalog, new[] { "arquivo:4|Music" }); }
             catch (InvalidDataException) { rejected = true; }
             Check(rejected, "O editor de regras aceitou música como efeito.");
+            var region = new Events();
+            region.Parse(catalog, new[] {
+                "musica:7|Welcome to Thais", "ambiente:3|Welcome to Thais",
+                "música:0|You are leaving Thais", "musica:8|You have entered a building"
+            });
+            region.Configure(catalog, "Exemplo", false);
+            region.Notices(new string[0], 0);
+            region.Observe(new string[0], 0);
+            Check(region.MusicIndex == -1 &&
+                region.Notices(new[] { "Welcome to Thais!" }, 1).SequenceEqual(new[] { -6 }) &&
+                region.MusicIndex == 0, "A entrada na região não selecionou o ambiente e a faixa.");
+            Check(region.Observe(new[] { "14:00 You are leaving Thais." }, 2).Count == 0 &&
+                region.MusicIndex == -1, "A regra de saída não retomou a seleção aleatória.");
+            Check(region.Observe(new[] { "14:01 You have entered a building." }, 3, false).Count == 0 &&
+                region.MusicIndex == -1, "Uma leitura antiga trocou a música.");
+            region.Observe(new[] { "14:02 You have entered a building." }, 4);
+            Check(region.MusicIndex == 0, "Uma regra exclusiva de música falhou.");
+            region.Reset();
+            Check(region.Notices(new[] { "You are leaving Thais" }, 6).Count == 0 && region.MusicIndex == 0,
+                "A retomada trocou a faixa com base em um aviso antigo.");
+            foreach (string invalid in new[] {
+                "musica:9|Entrada", "ambiente:7|Floresta", "arquivo:4|Música", "musica:-1|Saída",
+                "musica:7|Welcome to Thais", "3|Welcome to Thais", "link:1|Teste", "0|Avanço"
+            })
+            {
+                bool refused = false;
+                try { region.Parse(catalog, new[] { invalid }); }
+                catch (InvalidDataException) { refused = true; }
+                Check(refused, "Uma regra local inválida foi aceita.");
+            }
             rejected = false;
             try { rules.Parse(catalog, new[] { "# comentário", "", "3| training  STARTED!" }); }
             catch (InvalidDataException error) { rejected = error.Message.Contains("linha 3 "); }

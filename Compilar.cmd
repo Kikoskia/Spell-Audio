@@ -27,7 +27,7 @@ if /i "%~1"=="testes" (
     if errorlevel 1 goto erro
     "bin\Testes.exe"
     if errorlevel 1 goto erro
-    "%fx%\csc.exe" %op% %ref% /target:exe /main:Simulation /out:bin\Simulacao.exe src\Monitor.cs src\Pulse.cs src\Events.cs tests\simulacao\*.cs
+    "%fx%\csc.exe" %op% %ref% /target:exe /main:Simulation /out:bin\Simulacao.exe src\Monitor.cs src\Tracking.cs src\Scene.cs src\Pulse.cs src\Events.cs src\Discovery.cs tests\simulacao\*.cs
     if errorlevel 1 goto erro
     "bin\Simulacao.exe"
     if errorlevel 1 goto erro

@@ -36,10 +36,25 @@ static class HudTests
             }
             Reject(strip, "duas leituras possíveis");
         }
+        foreach (double scale in new[] { 1.25, 1.5, 1.75, 2 })
+        {
+            using (var strip = new Bitmap((int)(720 * scale), 48))
+            {
+                using (var g = Graphics.FromImage(strip))
+                {
+                    g.Clear(Color.Black);
+                    g.ScaleTransform((float)scale, (float)scale);
+                    Pair(g, 5, true);
+                }
+                var read = Hud.Read(strip);
+                if (!read.Valid || Math.Abs(read.Health - .75) > .01 || Math.Abs(read.Mana - .25) > .01)
+                    throw new Exception("Falha na leitura das barras ampliadas em " + scale + "×.");
+            }
+        }
     }
 
     // Barras e legendas simuladas com retângulos, sem imagens do jogo.
-    static void Pair(Graphics g, int top, bool labels)
+    internal static void Pair(Graphics g, int top, bool labels)
     {
         using (var border = new SolidBrush(Color.FromArgb(115, 115, 115)))
         using (var blue = new SolidBrush(Color.FromArgb(0, 65, 152)))

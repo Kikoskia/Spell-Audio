@@ -32,18 +32,25 @@ static class Tests
                         string.Join(", ", pair.Value.Paths.Select(path => ids[path])));
                 Console.WriteLine("IDs de arquivos disponíveis para regras locais");
                 Console.WriteLine(string.Join(", ", book.LocalClips.Keys.OrderBy(id => id)));
+                Console.WriteLine("IDs de músicas");
+                Console.WriteLine(string.Join(", ", Enumerable.Range(0, book.Music.Length).Select(book.TrackId)));
+                Console.WriteLine("IDs de ambientes");
+                Console.WriteLine(string.Join(", ", book.Ambients.Keys.OrderBy(id => id)));
             }
-            else if ((args[0] == "audio" || args[0] == "musica") && args.Length <= 2)
+            else if ((args[0] == "audio" || args[0] == "musica" || args[0] == "cache") && args.Length <= 2)
             {
                 var book = new Catalog(args.Length == 2 ? args[1] : Catalog.DefaultFolder());
                 Console.WriteLine("{0} efeitos, {1} arquivos de som e {2} músicas.", book.Effects.Count, book.LocalClips.Count, book.Music.Length);
                 if (args[0] == "musica") Task.Run(() => MusicTests.Run(book.Music)).GetAwaiter().GetResult();
+                else if (args[0] == "cache") Task.Run(() => AudioTests.FullCache(book)).GetAwaiter().GetResult();
                 else Task.Run(() => AudioTests.Run(book)).GetAwaiter().GetResult();
             }
+            else if (args[0] == "telas" && args.Length == 2) VisionTests.Samples(args[1]);
+            else if (args[0] == "ocr" && args.Length == 1) Task.Run(() => SceneTests.Ocr()).GetAwaiter().GetResult();
             else if (args[0] == "tempo" && (args.Length == 2 || args.Length == 3))
                 Replay.Run(new Catalog(args.Length == 3 ? args[2] : Catalog.DefaultFolder()), args[1]);
             else
-                throw new ArgumentException("Use Testes.exe, Testes.exe catalogo [Tibia], Testes.exe audio [Tibia], Testes.exe musica [Tibia] ou Testes.exe tempo <pasta dos PNGs> [Tibia].");
+                throw new ArgumentException("Use Testes.exe, Testes.exe ocr, Testes.exe [catalogo|audio|musica|cache] [Tibia], Testes.exe telas <pasta dos PNGs> ou Testes.exe tempo <pasta dos PNGs> [Tibia].");
             return 0;
         }
         catch (Exception ex)
@@ -109,5 +116,8 @@ static class Tests
                 !buttons.Select(b => b.Text).SequenceEqual(new[] { "Escolher pasta", "Iniciar", "Parar" }))
                 throw new Exception("Os controles da janela não iniciaram no estado esperado.");
         }
+        using (var dialog = new StartOptions(true))
+            if (dialog.Manual || dialog.Remember || dialog.ActiveControl != dialog.CancelButton)
+                throw new Exception("A tela de confirmação deve abrir no automático, sem histórico, com Cancelar em foco.");
     }
 }

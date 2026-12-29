@@ -140,12 +140,18 @@ sealed class Target
 
     readonly IntPtr window;
     readonly uint pid;
-    readonly Bounds initial;
-    readonly Point[] checks;
+    Bounds initial;
+    Point[] checks;
+    readonly Point[] extra = new Point[9];
     readonly Point[] topChecks = new Point[9];
     readonly StringBuilder title = new StringBuilder(256);
     readonly string initialTitle;
-    public readonly Rectangle Area, LogArea, TopStrip, Client;
+    public Rectangle Area { get; private set; }
+    public Rectangle LogArea { get; private set; }
+    public Rectangle TopStrip { get; private set; }
+    public Rectangle Client { get; private set; }
+    public bool Automatic { get; private set; }
+    public string Character { get { return initialTitle.Substring("RubinOT Client - ".Length).Trim(); } }
 
     public static bool Accepts(Size size)
     {
@@ -154,7 +160,7 @@ sealed class Target
 
     public static Target Foreground()
     {
-        return new Target(GetForegroundWindow(), Rectangle.Empty, Rectangle.Empty);
+        return new Target(GetForegroundWindow(), Rectangle.Empty, Rectangle.Empty) { Automatic = true };
     }
 
     public static bool AcceptsLog(Size size)
@@ -185,8 +191,6 @@ sealed class Target
         if ((!area.IsEmpty && !Accepts(area.Size)) || (!log.IsEmpty && !AcceptsLog(log.Size)))
             throw new ArgumentException("Marque novamente as áreas de leitura.");
         window = selected;
-        Area = area;
-        LogArea = log;
         GetWindowText(window, title, title.Capacity);
         initialTitle = title.ToString();
         Bounds client;
@@ -198,14 +202,37 @@ sealed class Target
         Client = new Rectangle(origin, new Size(client.Right, client.Bottom));
         TopStrip = new Rectangle(origin.X, origin.Y, client.Right, 48);
         var monitor = Screen.FromRectangle(Client).Bounds;
-        if (client.Right < 320 || client.Right > 8192 || client.Bottom < 120 ||
+        if (!Fits(Client) ||
             !monitor.Contains(Client) || (!area.IsEmpty && !Client.Contains(area)) ||
             (!log.IsEmpty && !Client.Contains(log)))
             throw new ArgumentException("Deixe o jogo em um monitor e marque as áreas dentro da janela.");
+        SetAreas(area, log);
+        Points(TopStrip, topChecks, 0);
+    }
+
+    static bool Fits(Rectangle box)
+    {
+        return box.Width >= 320 && box.Width <= 8192 && box.Height >= 120 &&
+            box.Height <= 8192 && (long)box.Width * box.Height <= 33554432;
+    }
+
+    public void SetAreas(Rectangle area, Rectangle log)
+    {
+        if ((!area.IsEmpty && (!Accepts(area.Size) || !Client.Contains(area))) ||
+            (!log.IsEmpty && (!AcceptsLog(log.Size) || !Client.Contains(log))))
+            throw new ArgumentException("As áreas de leitura estão fora da janela.");
+        Area = area;
+        LogArea = log;
         checks = new Point[(area.IsEmpty ? 0 : 9) + (log.IsEmpty ? 0 : 9)];
         if (!area.IsEmpty) Points(area, checks, 0);
         if (!log.IsEmpty) Points(log, checks, area.IsEmpty ? 0 : 9);
-        Points(TopStrip, topChecks, 0);
+    }
+
+    public bool Uncovered(Rectangle box)
+    {
+        if (box.Width < 3 || box.Height < 3 || !Client.Contains(box)) return false;
+        Points(box, extra, 0);
+        return !Covered(extra);
     }
 
     static void Points(Rectangle area, Point[] points, int i)
@@ -220,10 +247,12 @@ sealed class Target
         using (var self = Process.GetCurrentProcess()) return self.Id;
     }
 
-    public enum State { Ready, Hidden, Changed }
+    public enum State { Ready, Hidden, Changed, Resized }
 
     public void Capture(Rectangle area, Bitmap frame)
     {
+        if (area.Size != frame.Size || !Client.Contains(area))
+            throw new ArgumentException("Confira a posição da janela do jogo.");
         using (var surface = Graphics.FromImage(frame))
             surface.CopyFromScreen(area.Location, Point.Empty, area.Size, CopyPixelOperation.SourceCopy);
     }
@@ -237,15 +266,26 @@ sealed class Target
         for (int i = 0; i < initialTitle.Length; i++)
             if (title[i] != initialTitle[i]) return State.Changed;
         Bounds now;
-        if (!GetWindowRect(window, out now) || now.Left != initial.Left || now.Top != initial.Top ||
-            now.Right != initial.Right || now.Bottom != initial.Bottom) return State.Changed;
-        if (verifyStrip)
+        if (!GetWindowRect(window, out now)) return State.Hidden;
+        bool moved = now.Left != initial.Left || now.Top != initial.Top ||
+            now.Right != initial.Right || now.Bottom != initial.Bottom;
+        if (verifyStrip || moved)
         {
             Point origin = Point.Empty;
             Bounds client;
-            if (!GetClientRect(window, out client) || !ClientToScreen(window, ref origin) ||
-                origin != Client.Location || client.Right != Client.Width || client.Bottom != Client.Height)
-                return State.Changed;
+            if (!GetClientRect(window, out client) || !ClientToScreen(window, ref origin)) return State.Hidden;
+            if (moved || origin != Client.Location || client.Right != Client.Width || client.Bottom != Client.Height)
+            {
+                if (!Automatic) return State.Changed;
+                var next = new Rectangle(origin, new Size(client.Right, client.Bottom));
+                if (!Fits(next) || !Screen.FromRectangle(next).Bounds.Contains(next)) return State.Hidden;
+                Client = next;
+                initial = now;
+                TopStrip = new Rectangle(origin.X, origin.Y, next.Width, 48);
+                Points(TopStrip, topChecks, 0);
+                SetAreas(Rectangle.Empty, Rectangle.Empty);
+                return State.Resized;
+            }
             if (Covered(topChecks)) return State.Hidden;
         }
         if (Covered(checks)) return State.Hidden;

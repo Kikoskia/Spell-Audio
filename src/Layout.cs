@@ -12,7 +12,7 @@ sealed partial class MainWindow
     static readonly Color Mint = Color.FromArgb(99, 238, 198);
     static readonly Color Line = Color.FromArgb(207, 220, 224);
     static readonly Color Gold = Color.FromArgb(255, 206, 117);
-    Label pathLabel, headline, hint;
+    Label pathLabel, headline, hint, cache;
     Button pick, start, stop;
     readonly ToolTip paths = new ToolTip();
     float scale;
@@ -69,7 +69,7 @@ sealed partial class MainWindow
         BackColor = Color.White;
         DoubleBuffered = true;
         using (var g = CreateGraphics()) scale = g.DpiX / 96f;
-        ClientSize = new Size(Px(528), Px(342));
+        ClientSize = new Size(Px(528), Px(378));
         Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
 
         Caption("Pasta do Tibia", Box(24, 103, 316, 24), 15, true, Ink);
@@ -80,8 +80,9 @@ sealed partial class MainWindow
         hint = Caption("A leitura da tela está desligada.", Box(24, 216, 480, 44), 14, false, TextGray);
         hint.TextAlign = ContentAlignment.TopLeft;
 
-        start = ActionButton("Iniciar", Box(26, 270, 230, 46), true, 16);
-        stop = ActionButton("Parar", Box(272, 270, 230, 46), false, 16);
+        cache = Caption("Aguardando o catálogo", Box(24, 261, 480, 26), 14, true, Teal);
+        start = ActionButton("Iniciar", Box(26, 306, 230, 46), true, 16);
+        stop = ActionButton("Parar", Box(272, 306, 230, 46), false, 16);
         pick.Enabled = start.Enabled = stop.Enabled = false;
         FormClosed += (s, e) => paths.Dispose();
     }
@@ -93,6 +94,8 @@ sealed partial class MainWindow
         headline.Text = title;
         headline.ForeColor = tone == Tone.Warning ? Color.FromArgb(143, 76, 9) : Ink;
         hint.Text = detail;
+        hint.AutoEllipsis = true;
+        paths.SetToolTip(hint, detail);
         Invalidate(Box(320, 0, 208, 84));
     }
 
@@ -129,7 +132,7 @@ sealed partial class MainWindow
         using (var title = Face(25, true))
             TextRenderer.DrawText(g, "Spell Audio", title, Box(85, 12, 224, 36), Color.White, Ink, flags);
         using (var small = Face(14, false))
-            TextRenderer.DrawText(g, "Músicas e efeitos sonoros", small, Box(86, 46, 250, 24),
+            TextRenderer.DrawText(g, "Músicas e efeitos sonoros  •  2.0", small, Box(86, 46, 250, 24),
                 Color.FromArgb(198, 219, 226), Ink, flags);
         using (var label = Face(14, true))
         using (var dot = new SolidBrush(statusColor))
@@ -140,5 +143,63 @@ sealed partial class MainWindow
                 statusColor, Ink, flags);
         }
         using (var line = new Pen(Line)) g.DrawLine(line, Px(26), Px(169), Px(502), Px(169));
+    }
+}
+
+sealed class StartOptions : Form
+{
+    readonly CheckBox manual = new CheckBox(), remember = new CheckBox();
+    public bool Manual { get { return manual.Checked; } }
+    public bool Remember { get { return remember.Enabled && remember.Checked; } }
+
+    public StartOptions(bool ocr)
+    {
+        Text = "Iniciar o Spell Audio";
+        FormBorderStyle = FormBorderStyle.FixedDialog;
+        MaximizeBox = MinimizeBox = ShowInTaskbar = false;
+        StartPosition = FormStartPosition.CenterParent;
+        BackColor = Color.White;
+        ForeColor = Color.FromArgb(20, 39, 54);
+        AutoScaleMode = AutoScaleMode.None;
+        Font = new Font("Segoe UI", 10);
+        ClientSize = new Size(534, 385);
+        Controls.Add(new Label { Text = "Use somente com autorização do RubinOT",
+            Bounds = new Rectangle(22, 16, 492, 32), Font = new Font("Segoe UI Semibold", 14) });
+        Controls.Add(new Label { Bounds = new Rectangle(22, 55, 491, 143),
+            Text = "Entre com o personagem antes de iniciar. Após confirmar, você terá 3 segundos para voltar ao jogo.\n\n" +
+            "O modo automático lê a janela do jogo para localizar as áreas. Chats e dados pessoais podem aparecer na captura. " +
+            "O processamento é local, sem salvar imagens ou conversas. O áudio pode incluir ações de outros jogadores." });
+        manual.Text = ocr ? "Marcar só as áreas de magia e log manualmente" : "Marcar só a área de magia manualmente";
+        manual.Bounds = new Rectangle(24, 200, 487, 28);
+        remember.Text = "Lembrar espécies por personagem neste computador";
+        remember.Bounds = new Rectangle(24, 231, 487, 28);
+        remember.Enabled = ocr;
+        Controls.AddRange(new Control[] { manual, remember });
+        Controls.Add(new Label { Bounds = new Rectangle(23, 265, 492, 52),
+            ForeColor = Color.FromArgb(73, 94, 110),
+            Text = ocr ? "Com o histórico ativo, o primeiro saque detectado por espécie gera um alerta. Só são salvos identificadores locais." :
+                "OCR indisponível. O app não vai ler mensagens nem salvar o histórico." });
+        var cancel = new Button { Text = "Cancelar", Bounds = new Rectangle(125, 324, 113, 40),
+            DialogResult = DialogResult.Cancel, TabIndex = 0 };
+        var confirm = new Button { Text = "Tenho autorização e quero iniciar", Bounds = new Rectangle(248, 324, 262, 40),
+            DialogResult = DialogResult.OK, BackColor = Color.FromArgb(0, 105, 94), ForeColor = Color.White,
+            FlatStyle = FlatStyle.Flat, TabIndex = 3 };
+        manual.TabIndex = 1;
+        remember.TabIndex = 2;
+        Controls.AddRange(new Control[] { cancel, confirm });
+        // O tamanho da fonte em pontos já acompanha o DPI. Escale só a geometria.
+        using (var g = CreateGraphics())
+        {
+            float scale = g.DpiX / 96f;
+            ClientSize = new Size((int)Math.Round(534 * scale), (int)Math.Round(385 * scale));
+            foreach (Control control in Controls)
+            {
+                var r = control.Bounds;
+                control.Bounds = Rectangle.Round(new RectangleF(r.X * scale, r.Y * scale,
+                    r.Width * scale, r.Height * scale));
+            }
+        }
+        CancelButton = cancel;
+        ActiveControl = cancel;
     }
 }

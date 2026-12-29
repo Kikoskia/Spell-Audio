@@ -9,22 +9,50 @@ using System.Windows.Forms;
 // substituem a captura, o OCR e as saídas de som. Nenhuma janela é capturada.
 sealed class Target
 {
-    public enum State { Ready, Hidden, Changed }
+    public enum State { Ready, Hidden, Changed, Resized }
+    public bool Automatic { get; set; }
+    public Rectangle Client = new Rectangle(0, 0, 720, 480);
+    public int windows, checks;
+    public void SetAreas(Rectangle spells, Rectangle log) { Area = spells; LogArea = log; }
+    public bool Uncovered(Rectangle box) { return Client.Contains(box); }
     public State state = State.Ready;
     public readonly Rectangle TopStrip = new Rectangle(0, 0, 720, 48);
     public Rectangle Area = new Rectangle(0, 80, 140, 60), LogArea = Rectangle.Empty;
     public int spells, logs;
     public bool cover;
-    public State Check(bool verifyStrip) { return state; }
+    public State Check(bool verifyStrip)
+    {
+        var answer = state;
+        if (state == State.Resized) state = State.Ready;
+        return answer;
+    }
     public void Capture(Rectangle box, Bitmap image)
     {
         if (state != State.Ready || box.IsEmpty) throw new Exception("Captura sem autorização.");
         if (box == TopStrip) return;
+        if (Automatic)
+        {
+            if (box == Client) windows++;
+            if (box == AutoLayout.Region) checks++;
+            if (box != Area) return;
+        }
         if (box == Area) spells++;
         else if (box == LogArea) logs++;
         else throw new Exception("Área inesperada.");
         if (cover) state = State.Hidden;
     }
+}
+
+sealed class AutoLayout
+{
+    public static readonly Rectangle Region = new Rectangle(0, 340, 410, 96);
+    public static bool tab = true;
+    public Rectangle Viewport = new Rectangle(32, 48, 600, 280), LogCheck = Region,
+        Log = new Rectangle(0, 360, 410, 76), Spells = new Rectangle(200, 114, 210, 65),
+        Equipment = Rectangle.Empty, MiniMap = Rectangle.Empty, Battle = new Rectangle(650, 40, 60, 50),
+        Notice = new Rectangle(200, 180, 210, 100);
+    public bool IsLogActive(Bitmap image) { return tab && image.Size == Region.Size; }
+    public static AutoLayout Detect(Bitmap client) { return new AutoLayout(); }
 }
 
 sealed class Hud
@@ -46,6 +74,8 @@ sealed class Cue
 
 sealed class Catalog
 {
+    public readonly Dictionary<int, int> Ambients = new Dictionary<int, int>();
+    public bool TryTrack(int id, out int index) { index = 0; return id == 8; }
     public Dictionary<int, Cue> Effects = new Dictionary<int, Cue>();
     public Dictionary<int, string> LocalClips = new Dictionary<int, string>();
     public string[] Music = new string[0];
@@ -59,6 +89,8 @@ sealed class Music : IDisposable
 {
     public string Error = "";
     public static bool playing;
+    public static int selection = -1;
+    public void SetContext(int index) { selection = index; }
     public Music(string[] paths, bool muted = false, bool once = false) { }
     public void Start() { playing = true; }
     public void Stop() { playing = false; }
@@ -77,8 +109,7 @@ sealed class SoundBus
         heard.Add(cue.Id);
         return true;
     }
-    public void PlayEffect(Cue cue) { Play(cue); }
-    public bool StreamInstead(Cue cue) { return false; }
+    public bool Effect(int id, string[] paths, float pan) { return Play(new Cue { Id = id }); }
     public void Start() { active = true; }
     public void Stop() { active = false; }
 }
@@ -105,12 +136,20 @@ static class Sight
 
 sealed class LogReader
 {
+    public static byte notice;
+    public static int notices;
     public static byte value;
     public static volatile TaskCompletionSource<List<string>> wait;
     public void Clear() { }
-    public byte[] Mask(Bitmap image) { return new byte[] { value }; }
+    public byte[] Mask(Bitmap image) { return new byte[] { image.Height == 100 ? notice : value }; }
     public Task<List<string>> Read(byte[] input, int w, int h)
     {
+        if (h == 50) return Task.FromResult(new List<string>());
+        if (h == 100)
+        {
+            notices++;
+            return Task.FromResult(input[0] == 0 ? new List<string>() : new List<string> { "Achievement unlocked" });
+        }
         wait = new TaskCompletionSource<List<string>>(TaskCreationOptions.RunContinuationsAsynchronously);
         return wait.Task;
     }
@@ -231,7 +270,46 @@ static class Simulation
             Sight.value = 7;
             await Until(() => bus.heard.Count == 7, "padrões rápidos sem OCR");
             Check(reason == null && Music.playing && bus.heard[6] == 7, "O OCR interrompeu o restante da sessão.");
-            Console.WriteLine("Simulação de login, magias, pausa, perda de vida, log e parada concluída.");
+            monitor.Dispose();
+            reason = null;
+            paused = false;
+            Sight.value = 0;
+            target = new Target { Automatic = true, Area = Rectangle.Empty };
+            book.Effects.Add(2772, new Cue { Id = 2772 });
+            var events = new Events();
+            events.Configure(book, "Simulado", false);
+            events.Parse(book, new[] { "musica:8|Achievement unlocked" });
+            LogReader.wait = null;
+            Hud.valid = false;
+            monitor = new CastMonitor(target, book, bus, events, true, p => paused = p, stop);
+            await Until(() => paused, "login automático");
+            Check(target.windows == 0 && !Music.playing, "Captura geral ou música no login.");
+            Hud.valid = true;
+            await Until(() => LogReader.wait != null && LogReader.notices > 0, "leitura automática");
+            batch = LogReader.wait;
+            batch.SetResult(new List<string>());
+            await Task.Delay(125);
+            LogReader.notice++;
+            await Until(() => bus.heard.Count == 8, "aviso na tela");
+            Check(bus.heard[7] == 2772 && Music.selection == 0, "Aviso sem mudança de música.");
+            LogReader.value++;
+            await Until(() => LogReader.wait != batch, "log na aba ativa");
+            batch = LogReader.wait;
+            AutoLayout.tab = false;
+            batch.SetResult(new List<string> { "10:21:02 Your attack missed." });
+            int checks = target.checks;
+            await Until(() => target.checks >= checks + 3, "aba de conversa");
+            Check(LogReader.wait == batch && bus.heard.Count == 8, "Leitura indevida com aba inativa.");
+            int prior = target.windows;
+            target.Client = new Rectangle(0, 0, 850, 500);
+            target.state = Target.State.Resized;
+            await Until(() => target.windows > prior && bus.active, "recalibração");
+            AutoLayout.tab = true;
+            await Until(() => LogReader.wait != batch, "log após mudança de posição");
+            LogReader.wait.SetResult(new List<string> { "10:21:03 Your attack missed." });
+            await Task.Delay(200);
+            Check(reason == null && bus.heard.Count == 8, "Reprodução indevida após recalibrar.");
+            Console.WriteLine("Simulação de login, magias, pausa, vida, log, aviso, música, troca de aba e redimensionamento aprovada.");
         }
         catch (Exception ex) { Console.Error.WriteLine(ex); Environment.ExitCode = 1; }
         finally

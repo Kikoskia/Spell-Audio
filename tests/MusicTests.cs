@@ -18,7 +18,21 @@ sealed partial class Music
             if (session.Position.TotalMilliseconds <= 0) return 0;
             if (advance && session.NaturalDuration.TotalMilliseconds > 200)
                 session.Position = session.NaturalDuration - TimeSpan.FromMilliseconds(120);
-            return index;
+            return current.Ordinal;
+        }
+    }
+
+    internal bool AtContext(int expected, bool overlap)
+    {
+        lock (sync)
+        {
+            if (!Playing || current == null || current.Context != expected ||
+                (expected >= 0 && current.Path != original[expected])) return false;
+            if (!muted || !current.Player.IsMuted || current.Player.Volume != 0)
+                throw new InvalidOperationException("A faixa de teste saiu do modo silencioso.");
+            if (previous != null && (!previous.Player.IsMuted || previous.Player.Volume != 0))
+                throw new InvalidOperationException("A faixa anterior deveria estar muda.");
+            return (previous != null) == overlap;
         }
     }
 
@@ -64,6 +78,17 @@ static class MusicTests
         if (music.Playing) throw new InvalidOperationException("A música deveria estar pausada.");
     }
 
+    static void Context(Music music, int index, bool overlap)
+    {
+        var clock = Stopwatch.StartNew();
+        while (!music.AtContext(index, overlap))
+        {
+            if (clock.ElapsedMilliseconds > 12000 || music.Error.Length != 0)
+                throw new InvalidOperationException("Falha na troca da trilha " + index + ". " + music.Error);
+            Thread.Sleep(20);
+        }
+    }
+
     public static void Run(string[] paths)
     {
         if (paths.Length == 0) throw new InvalidOperationException("Nenhuma música local para o teste.");
@@ -90,6 +115,30 @@ static class MusicTests
             Quiet(music);
         }
 
+        if (paths.Length >= 2)
+        {
+            using (var music = new Music(paths, true))
+            {
+                music.SetContext(0);
+                Quiet(music);
+                music.Start();
+                Context(music, 0, false);
+                music.SetContext(1);
+                Context(music, 1, true);
+                Context(music, 1, false);
+                music.SetContext(0);
+                music.SetContext(1);
+                music.SetContext(-1);
+                Context(music, -1, true);
+                music.Stop();
+                Quiet(music);
+                music.SetContext(0);
+                Quiet(music);
+                music.Start();
+                Context(music, 0, false);
+            }
+            Console.WriteLine("Contexto, troca rápida, transição entre duas faixas e pausa conferidos.");
+        }
         // Efeitos longos usam o mesmo player, mas a reprodução termina sem reiniciar.
         using (var effect = new Music(new[] { paths[0] }, true, true))
         {

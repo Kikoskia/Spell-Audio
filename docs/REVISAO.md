@@ -1,95 +1,126 @@
-# Revisão técnica do Spell Audio 1.2.0
+# Revisão técnica do Spell Audio 2.0.0
 
-**Reutilização do código.** Qualquer pessoa pode adaptar, integrar e redistribuir o código em projetos abertos ou fechados sob a [licença 0BSD](../LICENSE). A autorização para uso no RTC cabe à equipe do RubinOT. O [modelo de solicitação](SUPORTE.md) inclui uma proposta de integração oficial.
+Qualquer pessoa pode usar, adaptar e redistribuir o código em projetos abertos ou fechados sob a [licença 0BSD](../LICENSE). Os áudios de terceiros ficam fora dessa licença. A autorização de uso no RTC cabe à equipe do RubinOT. O [modelo de solicitação](SUPORTE.md) descreve a leitura de tela e propõe uma integração oficial.
 
-Este documento descreve o que o aplicativo lê, como decide tocar um som e quais dados permanecem no computador. O projeto ainda não recebeu autorização da equipe do RubinOT. O aviso ao iniciar pede uma confirmação do usuário. Não há consulta de permissões ao servidor.
+## Como o app decide quando tocar
 
-A principal questão para revisão é se o RTC permite transformar texto e mudanças visuais em áudio. Isso inclui magias de outros jogadores, perda de vida e mensagens do Server Log. Um efeito audível pode chamar atenção para algo que já estava na tela.
+1. Ao abrir, procura o Tibia, valida o catálogo de sons e começa a preparar os efeitos. A saída permanece parada. Não há captura de tela durante essa etapa.
+2. Depois de **Iniciar**, o usuário confirma que tem autorização e dispõe de três segundos para ativar o jogo. O app verifica o formato do título `RubinOT Client - Personagem`, o identificador da janela, o ID do processo proprietário, os limites da janela e o foco. O título é uma pista visual e não autentica o executável. O app não abre o processo do jogo.
+3. O monitor procura as barras horizontais de vida e mana nos 48 pixels superiores da área interna do cliente. Duas leituras válidas separadas por pelo menos 120 ms liberam a música e o efeito de perda de vida. Isso vale mesmo quando os outros painéis não são reconhecidos. Uma barra vazia ou uma interface diferente pode impedir a detecção.
+4. No modo automático, a primeira captura geral só acontece depois da confirmação das barras. O detector estima a escala, identifica a área de jogo e procura os demais painéis. Cada área indisponível fica sem leitura. Ao mover ou redimensionar a janela, o monitor pausa, descarta os recortes e exige nova confirmação. A janela precisa caber em um monitor.
+5. O modo manual abre uma seleção translúcida antes da captura. O usuário pode marcar magias e Server Log ou pular cada área com **Enter**. Sem OCR, só há seleção de magias. Sem áreas marcadas, só a faixa superior é capturada. Mover ou redimensionar a janela nesse modo encerra a sessão.
+6. Perder o foco, minimizar ou deixar de exibir as barras pausa a reprodução e invalida resultados pendentes. Mudar o título ou trocar de personagem encerra a sessão. **Parar** desliga o monitor e o áudio. O cache de efeitos permanece disponível até trocar de instalação ou fechar o app.
 
-## Ciclo de uma sessão
+O objetivo é manter o login em silêncio. A confirmação é visual e pode falhar. A interrupção do som depende também do intervalo de verificação e dos buffers do dispositivo.
 
-1. Ao abrir, o app procura o Tibia, valida o catálogo e prepara uma variação de cada magia e de alguns efeitos frequentes. O app reaproveita os arquivos em comum. A saída de áudio permanece parada. As demais variações e outros efeitos de combate carregam em segundo plano.
-2. Depois de **Iniciar** e da confirmação, o usuário tem três segundos para ativar o jogo. O app confere a janela antes da seleção. Uma janela translúcida fica sobre a área interna do cliente e fecha antes da primeira captura. O usuário pode pular cada área com Enter. Sem OCR disponível, a etapa do log é omitida.
-3. O app exige um título no formato `RubinOT Client - Personagem`. Além de filtrar o título, verifica o identificador da janela, o ID do processo proprietário, os limites e o foco. Ele não abre o processo do jogo.
-4. O monitor lê uma faixa de 48 pixels de altura no topo da área interna do cliente. O detector procura duas barras horizontais compatíveis, com bordas, preenchimento e números. São necessárias leituras válidas separadas por pelo menos 120 ms para liberar música e efeitos.
-5. O app verifica novamente as barras a cada 40 ms aproximadamente. Se uma leitura falhar, pausa o áudio. Ao perder o foco, pausa a música, interrompe os efeitos, descarta o estado de reconhecimento e passa a conferir a janela em intervalos maiores. A retomada exige nova confirmação visual. Se o título ou os limites mudarem, encerra a sessão.
-6. **Parar** interrompe música, efeitos, temporizador e leitura. O cache de efeitos permanece disponível até trocar a instalação ou fechar o programa. Um resultado de OCR ou um efeito carregado depois da parada não deve reiniciar o áudio.
+## Áreas e intervalos de leitura
 
-A intenção é manter o app em silêncio no login. A detecção usa sinais visuais, sem confirmação do servidor. A transição pode levar um intervalo de verificação, além dos buffers do dispositivo. O layout, a escala ou uma barra totalmente vazia podem levar a uma pausa mesmo com o personagem conectado.
-
-## Áreas lidas
-
-| Área | Frequência solicitada | Como é usada |
+| Área | Intervalo solicitado | Uso |
 | --- | --- | --- |
-| Topo da janela | A cada 40 ms durante o jogo | Verifica vida e mana. Uma queda de pelo menos 0,3 ponto percentual na vida pode disparar um impacto genérico. |
-| Magias opcionais, de 85 × 30 a 800 × 400 pixels | A cada 4 ms até 90 mil pixels e 8 ms acima disso | Filtra amarelo, compara a máscara com a anterior e procura oito padrões de texto. Também tenta o OCR quando não há correspondência ou há indícios de linhas adicionais. |
-| Server Log opcional, de 200 × 24 a 1200 × 180 pixels | No máximo uma leitura a cada 85 ms e um OCR por vez | Só envia ao OCR uma máscara que mudou. A primeira leitura estabelece a referência. As seguintes procuram novas linhas com horário, em inglês. |
+| Faixa superior | 40 ms durante o jogo | Confere as barras. Uma queda de pelo menos 0,3 ponto percentual na vida pode gerar um impacto. |
+| Janela do jogo | Na calibração, depois de mudanças e normalmente a cada 4 s | Localiza painéis. Se a área de jogo não aparecer, tenta novamente após 1 s. O quadro inteiro não vai para o OCR. |
+| Palavras de magia | 4 ms até 90 mil pixels e 8 ms acima disso | Filtra amarelo, compara a máscara e procura oito padrões de texto. O OCR complementa a leitura quando necessário. |
+| Centro da área de jogo | 65 ms | Compara dois quadros de até 640 × 448 px. Procura surtos de cor com núcleo brilhante e rejeita grandes mudanças de cenário. |
+| Server Log | 85 ms | No automático, confere a aba ativa na captura e ao receber o resultado. Recorta só as últimas linhas para o OCR. O modo manual depende da área marcada. |
+| Avisos abaixo do personagem | 170 ms | Procura mensagens de progresso, Bestiário, missões, conquistas e regras locais. |
+| Lista de batalha | 380 ms | Uma única espécie reconhecida pode sugerir o tipo de ataque recebido. O desaparecimento de uma linha não significa morte. |
+| Equipamento | 550 ms, com referências locais | Compara o painel com recortes fornecidos pelo usuário. A arma só é considerada em mensagens compatíveis com ataques próprios. |
+| Minimapa | 1 s | Procura predomínio de azul em área mista e referências locais de música. A estimativa de litoral tem intervalo mínimo de 30 s entre efeitos. |
 
-Sem área de magias, o temporizador passa a solicitar uma verificação a cada 40 ms. Sem nenhuma área selecionada, a única captura é a faixa das barras. Os intervalos dependem da carga do Windows. A checagem de sobreposição usa nove pontos por área, inclusive na faixa superior antes e depois da captura. Uma janela pequena entre os pontos pode aparecer na imagem. Ao trocar de aba no jogo, outro conteúdo pode ocupar a área do log. Não inclua conversas, dados pessoais ou notificações.
+Os intervalos dependem da carga do Windows e do tempo de captura. Sem área de magias, o temporizador usa 40 ms. Em pausa, usa 80 ms. Cada leitor de texto processa uma máscara por vez e evita repetir OCR em uma máscara idêntica. A primeira leitura de avisos e do log estabelece a referência. Resultados com mais de 450 ms não geram sons. Uma linha atrasada pode atualizar a referência para não tocar depois. Uma falha ou espera superior a três segundos pode desativar o leitor afetado até a próxima sessão.
 
-O monitor ignora resultados de OCR com mais de 450 ms. Linhas atrasadas do log atualizam a referência sem disparar sons. Esse limite vale para o resultado do reconhecimento. Um arquivo ainda não carregado pode levar mais tempo para tocar. Se o OCR falhar ou ficar pendente por mais de três segundos, o app pode suspender a leitura afetada até a próxima sessão. Os padrões rápidos continuam disponíveis. Para tentar de novo, use **Parar** e **Iniciar**.
+A captura usa `Graphics.CopyFromScreen`. A verificação de sobreposição amostra nove pontos por área. Uma janela pequena pode passar entre eles. Durante a calibração, chats e dados pessoais podem aparecer no quadro. Mudar uma aba ou reposicionar um painel também pode colocar outro conteúdo sob um recorte. A validação da aba reduz o risco no log automático. Evite expor conteúdo sensível e use o modo manual para limitar as áreas lidas. O app não tenta contornar bloqueios de captura.
 
-## O que dispara os sons
+## Como os efeitos são escolhidos
 
-A lista de magias mapeia frases para IDs locais. O Server Log pode acrescentar indícios de dano, ataques com uma arma identificada, erros e bloqueios explícitos, uso de itens e runas, avanço de nível e saque. Uma linha de saque permite estimar um som de morte pela família da criatura. O filtro distingue dano causado de dano recebido e tenta evitar a duplicação entre o log e a barra de vida. O histórico usa até 96 combinações de horário, efeito e direção do dano. Duas ocorrências com o mesmo horário, efeito e número de linhas visíveis podem ser confundidas, especialmente sem os segundos no horário.
+- A lista de [magias](../src/magias.txt) relaciona 107 frases a eventos. O app também pode reconhecer uma magia de outra pessoa. A leitura de formas pode disparar um som enquanto o OCR procura outra linha.
+- O registro de combate usa mensagens com horário, principalmente em inglês. As regras distinguem dano recebido e causado, usos de runas e poções, saques, erros e bloqueios explícitos. Não há ataque automático a cada turno. Até 96 combinações recentes de horário, evento e direção, com contagem de ocorrências, ajudam a reduzir repetições. Mensagens idênticas no mesmo segundo podem se confundir.
+- Uma queda de vida sem contexto usa um impacto genérico. O atacante explícito ou uma espécie isolada na lista de batalha pode sugerir, por exemplo, mordida ou garra. O nome no saque ajuda a escolher uma família de sons de morte. O OCR e a associação de nomes podem errar.
+- Surtos visuais compatíveis com fogo, energia e gelo recebem posição estéreo aproximada. O app reduz repetições entre pistas visuais e mensagens do mesmo efeito. Isso não confirma elemento, dano, autoria ou posição exata. Animações sobrepostas e movimento da câmera podem ocultar o sinal.
+- Algumas mensagens em português e inglês acionam os avisos 2771 e 2772. A escolha para o Bestiário é aproximada. O som de pergaminho e o progresso real do personagem não foram confirmados pelo RTC.
+- Entradas explícitas em áreas como cidade, caverna, pântano e porto podem tocar um efeito de ambiente. A trilha padrão segue uma lista embaralhada. A seleção de uma música específica por região exige uma regra ou um recorte local. O app não lê coordenadas.
 
-O app não sabe qual arma está equipada, onde o personagem está ou qual ação o servidor aceitou. Por isso não inventa um ataque a cada turno nem presume que a ausência de dano seja uma falha. Se o cliente não mostrar a ação, pode faltar o som correspondente. Há risco de falsos positivos, de atraso e de perda de eventos simultâneos.
+As [definições públicas do Canary](https://github.com/opentibiabr/canary/blob/df64a0754031a5168a65642b7274151da09b59a2/src/creatures/creatures_definitions.hpp) serviram de referência para interpretar IDs. A disponibilidade dos arquivos depende do catálogo local. A correspondência com o RTC não é garantida.
 
-As músicas seguem uma lista embaralhada sem repetição até o fim do ciclo. O app mantém uma faixa de música por vez e uma saída separada para efeitos longos. O mixer de efeitos curtos aceita até seis reproduções simultâneas, usa PCM estéreo de 48 kHz e limita o cache a 192 MiB. Pode pular até 100 ms iniciais abaixo de −80 dBFS, preservando 1 ms antes do ataque quando disponível. Os originais não são alterados.
+## Áudio e memória
 
-O cache preserva os efeitos preparados ao abrir o app. Quando precisa de espaço, descarta primeiro os efeitos extras usados há mais tempo. A pré-carga de combate e os pedidos durante o jogo compartilham até quatro decodificadores. Se uma variação estiver pronta, o app pode usá-la enquanto outra carrega. Uma solicitação de efeito curto sob demanda vence em um segundo. A música é carregada em blocos de 64 KiB e reproduzida a partir de um fluxo em memória.
+O app prepara primeiro uma opção por magia e alguns eventos frequentes, evitando arquivos duplicados. Depois carrega as demais variações e efeitos em segundo plano. Na instalação de teste, 53 arquivos cobriram a etapa inicial. O catálogo tinha 598 eventos, 831 arquivos de efeitos, 92 associações de ambiente e 26 músicas.
+
+O orçamento é escolhido ao preparar a saída e permanece fixo nessa sessão de áudio. A primeira condição aplicável determina o limite.
+
+| RAM disponível na preparação | Limite do cache |
+| --- | --- |
+| Pelo menos 3 GiB livres e 7,5 GiB de RAM física total | 768 MiB |
+| Pelo menos 2 GiB livres | 384 MiB |
+| Pelo menos 1 GiB livre | 192 MiB |
+| Menos de 1 GiB livre | 96 MiB |
+
+A carga integral nesta máquina ocupou cerca de 661 MiB em PCM estéreo de 16 bits a 48 kHz. O processo também usa memória para decodificadores, música, janelas, imagens e OCR. A tela mostra o tamanho das amostras em cache. A carga completa pode levar vários minutos. Em máquinas com menos memória, o cache mantém os sons iniciais e pode descartar outros por ordem de uso.
+
+O mixer soma as vozes em ponto flutuante, limita picos e reserva 24 vozes para combate, 8 para criaturas, 4 para ambiente e 4 para avisos. Ao esgotar um grupo, considera a prioridade antes de substituir uma voz. Em memória, pode pular até 100 ms de silêncio inicial abaixo de −80 dBFS, preservando 1 ms antes do ataque quando disponível. Os arquivos originais permanecem intactos.
+
+Um efeito já carregado dispensa acesso ao arquivo e decodificação no momento do pedido. Se uma variante estiver pronta, ela pode tocar enquanto outra carrega. Há até quatro decodificadores de efeitos em paralelo. Um pedido sob demanda vence em um segundo. Sons longos fora do cache podem usar até quatro saídas auxiliares. As músicas são lidas em blocos de 64 KiB para fluxos em memória, com até duas faixas na transição de aproximadamente 1,2 s.
+
+## Dados locais
+
+O diretório do aplicativo é `%LOCALAPPDATA%\SpellAudio`. A pasta escolhida fica em `pasta.txt`. O processamento das capturas e do OCR é local e temporário. O aplicativo não grava imagens ou conversas, não consulta o servidor, não intercepta pacotes, não lê memória do RTC e não envia teclas ou cliques.
+
+**Histórico opcional.** A caixa vem desmarcada a cada início. Quando ativada, um saque novo de uma espécie reconhecida pode gerar um aviso adicional. `historico-v1.dat` guarda até 4.096 identificadores de 16 bytes derivados de personagem e espécie, sem nomes em texto aberto. Esses identificadores são pseudônimos e podem ser correlacionados por quem já conhece os nomes. O histórico não comprova o primeiro abate nem sincroniza com a conta. Se a gravação falhar, o app avisa e mantém a informação em memória. Para zerar o histórico, feche o app e apague o arquivo.
 
 ## Regras locais
 
-O uso normal dispensa configuração. Quem quiser associar um efeito adicional a uma mensagem visível pode criar `%LOCALAPPDATA%\SpellAudio\eventos.txt` em UTF-8. O app lê o arquivo apenas ao iniciar uma sessão com o Server Log selecionado. Cada linha contém o ID e a mensagem, separados por uma barra vertical. Linhas iniciadas por `#` são comentários.
+As regras são opcionais. Crie `%LOCALAPPDATA%\SpellAudio\eventos.txt` em UTF-8. O app lê o arquivo ao iniciar com OCR no modo automático ou com o log marcado no manual. Substitua os exemplos por frases que apareçam no seu cliente e IDs que existam na sua instalação.
 
 ```text
-# Exemplo para um log que mostre a frase abaixo
+# Um efeito e uma música podem compartilhar a mesma frase
+ambiente:11|Welcome to Thais
+musica:8|Welcome to Thais
+musica:0|You are leaving Thais
 12|Your attack missed
-# Exemplo com o ID de um arquivo local de ambiente
-arquivo:653|You have entered the forest
+arquivo:448|You have entered the cave
 ```
 
-Use frases que o seu servidor realmente exiba. O exemplo de ambiente é ilustrativo. O OCR precisa encontrar um horário como `15:42:08` ou `15:42` antes da frase. Omita o horário na regra. A correspondência ignora maiúsculas, espaços duplicados e pontos ou exclamações finais. Valores variáveis, como quantidades de dano, fazem parte da frase. Uma regra exata tem prioridade sobre as associações padrão.
+O número sem prefixo seleciona um evento e suas variações. `arquivo:` aponta para um efeito individual, `ambiente:` usa uma associação do catálogo e `musica:` seleciona uma faixa. `musica:0` volta ao modo aleatório. Os números das músicas são IDs do catálogo. Consulte os valores pelo comando `.\bin\Testes.exe catalogo`.
 
-O número sem prefixo seleciona um evento e suas variações. O prefixo `arquivo:` seleciona um arquivo de efeito específico, reproduzido uma vez pelo canal de efeitos longos. O app não aceita comandos, caminhos ou URLs nessa lista. Para consultar os IDs válidos na sua instalação, compile os testes e rode `.\bin\Testes.exe catalogo`. Se uma regra for inválida, o aviso indica a linha a corrigir. Para continuar sem usar as regras, pule a seleção do log.
+O log precisa exibir horário como `15:42:08` ou `15:42`. Omita o horário na regra. Os avisos centrais dispensam horário. A comparação ignora maiúsculas, espaços repetidos e pontos ou exclamações finais. O restante deve coincidir, inclusive números. Cada frase aceita um efeito e uma música. Linhas com `#` no início são comentários. O arquivo tem limite de 256 KiB e cada regra, de 240 caracteres. Não há execução de comandos, abertura de URLs ou seleção de arquivos por caminho.
+
+### Referências visuais opcionais
+
+Com o app parado, coloque em `%LOCALAPPDATA%\SpellAudio\referencias` até 24 recortes PNG opacos feitos por você. Use entre 16 e 96 pixels por dimensão, com ao menos cinco cores distinguíveis e tamanho máximo de 128 KiB por arquivo. O app não cria esses recortes.
+
+- `arma-3.png` pode conter a parte estável do ícone de uma espada, sem números ou contadores. Os IDs aceitos são 1, de 3 a 9 e de 13 a 19, desde que existam no catálogo.
+- `musica-8.png` pode conter um trecho distintivo do minimapa, sem o marcador do personagem. `musica-8-2.png` permite outra referência para a mesma faixa.
+
+A comparação procura os mesmos pixels RGB em qualquer posição do painel, na mesma escala. Exige duas leituras seguidas e desconsidera referências conflitantes. Uma correspondência no minimapa tem prioridade sobre a última regra de música enquanto estiver presente. Alterar escala, zoom ou aparência pode invalidar um recorte. Não publique imagens do jogo com o projeto.
 
 ## Auditoria do código
 
-| Arquivo | Responsabilidade |
+| Arquivos | Responsabilidade |
 | --- | --- |
-| [App.cs](../src/App.cs) e [Layout.cs](../src/Layout.cs) | Confirmação, pasta do Tibia, controles e sessão |
-| [Area.cs](../src/Area.cs) | Seleção, título, foco, posição e única chamada a `Graphics.CopyFromScreen` |
-| [Hud.cs](../src/Hud.cs), [Monitor.cs](../src/Monitor.cs) e [Pulse.cs](../src/Pulse.cs) | Barras, bloqueio de áudio, pausa, temporização e descarte de resultados antigos |
-| [Sight.cs](../src/Sight.cs) e [LogReader.cs](../src/LogReader.cs) | Filtros de cor e OCR local |
-| [Events.cs](../src/Events.cs) e [magias.txt](../src/magias.txt) | Condições de reprodução, regras e supressão de repetições |
-| [Catalog.cs](../src/Catalog.cs) | Leitura dos índices locais de arquivos, efeitos, ambiente, itens e música |
-| [Audio.cs](../src/Audio.cs) e [Music.cs](../src/Music.cs) | Cache, mixagem, leitura de Ogg, música e efeitos longos |
-| [Compilar.cmd](../Compilar.cmd) e [app.manifest](../src/app.manifest) | Compilação e execução com as permissões do usuário |
+| [App.cs](../src/App.cs), [Layout.cs](../src/Layout.cs) | Interface, confirmação, preferências e início da sessão |
+| [Area.cs](../src/Area.cs), [Hud.cs](../src/Hud.cs), [AutoLayout.cs](../src/AutoLayout.cs) | Janela, seleção, foco, barras e localização dos painéis |
+| [Monitor.cs](../src/Monitor.cs), [Tracking.cs](../src/Tracking.cs), [Pulse.cs](../src/Pulse.cs) | Captura, agendamento, invalidação de leituras e pausa |
+| [Sight.cs](../src/Sight.cs), [LogReader.cs](../src/LogReader.cs), [Scene.cs](../src/Scene.cs) | Máscaras, OCR, movimento, cores e referências |
+| [Events.cs](../src/Events.cs), [Discovery.cs](../src/Discovery.cs) | Regras, deduplicação, contexto, avisos e histórico |
+| [Catalog.cs](../src/Catalog.cs), [Audio.cs](../src/Audio.cs), [Music.cs](../src/Music.cs) | Catálogo local, pré-carga, mixer e transições |
 
-Como referência para interpretar os IDs, foram consultadas as [definições públicas do projeto Canary](https://github.com/opentibiabr/canary/blob/df64a0754031a5168a65642b7274151da09b59a2/src/creatures/creatures_definitions.hpp). As associações são aproximações. O catálogo local determina quais arquivos existem.
+## Testes offline
 
-**Arquivos e rede.** O programa consulta `catalog-sound.json`, o índice `sounds-….dat` e os arquivos `sound-….ogg` do Tibia. Não precisa ler a pasta do RubinOT. Salva somente a preferência de pasta em `%LOCALAPPDATA%\SpellAudio\pasta.txt`. O título e as imagens são processados em memória. O filtro do log guarda temporariamente resumos numéricos das mensagens recentes. Não há telemetria, interceptação de pacotes, leitura da memória do jogo, injeção de DLLs, drivers, hooks, envio de cliques ou comandos. Uma tela bloqueada não aciona outro método de captura.
-
-## Como testar com o jogo fechado
+Com o jogo fechado, execute no PowerShell a partir da pasta do projeto. A primeira linha compila e roda a suíte básica com dados sintéticos e uma simulação de sessão. As demais são opcionais.
 
 ```powershell
 .\Compilar.cmd testes
-.\bin\Testes.exe catalogo "D:\Jogos\Tibia"
-.\bin\Testes.exe audio "D:\Jogos\Tibia"
-.\bin\Testes.exe musica "D:\Jogos\Tibia"
-.\bin\Testes.exe tempo "D:\Testes\Imagens" "D:\Jogos\Tibia"
+.\bin\Testes.exe ocr
+.\bin\Testes.exe catalogo
+.\bin\Testes.exe audio
+.\bin\Testes.exe musica
+.\bin\Testes.exe cache
+.\bin\Testes.exe telas "D:\Amostras"
+.\bin\Testes.exe tempo "D:\Amostras"
 ```
 
-O caminho do Tibia é opcional na instalação padrão. O primeiro comando usa dados sintéticos, sem depender do jogo. Além dos testes individuais, ele compila e executa uma [simulação de sessão](../tests/simulacao/Simulation.cs) com o monitor, os eventos e o temporizador do aplicativo. A simulação substitui captura, OCR e áudio por componentes de teste, conferindo inclusive a perda de foco durante a captura, o login, a retomada, as áreas puladas e o descarte de resultados atrasados. Os testes de áudio e música rodam com a saída silenciada. Para conferir as transições entre músicas, o teste avança até perto do final de cada faixa. Nenhum desses comandos inicia a leitura da tela.
+Os testes de áudio usam saída silenciada. `cache` aguarda a preparação completa. `ocr` usa texto sintético e o OCR do Windows. `telas` e `tempo` percorrem a pasta local de PNGs indicada e suas subpastas. Use apenas imagens que você possa analisar. Para indicar uma instalação diferente, acrescente o caminho do Tibia ao fim dos comandos `catalogo`, `audio`, `musica`, `cache` ou `tempo`.
 
-O teste `tempo` usa PNGs locais fornecidos pelo revisor e percorre as subpastas da pasta indicada. Busca até oito frases diferentes em recortes de referência de 440 × 155 pixels próximos ao centro. Mede 100 chegadas simuladas, desde o recorte em memória até o primeiro bloco do mixer com sinal. Não inclui renderização, captura de tela, detecção das barras, OCR, leitura do log ou saída física. O resultado não equivale ao atraso ouvido em uma partida.
+Em 311 imagens salvas de uma instalação, o detector localizou a área de jogo em 306, a lista de batalha em 292 e a aba ativa do Server Log em 42. Encontrou minimapa e equipamento em 306 e reconheceu ao menos um padrão rápido de magia em 67. Essas contagens medem detecções na amostra. Não há classificação manual de todos os eventos nem garantia de acerto em outras interfaces. Os testes sintéticos cobrem as barras entre 100% e 200%. Alguns rótulos laterais podem deixar de ser reconhecidos em escalas fracionárias.
 
-Na instalação de desenvolvimento foram identificados 598 eventos, 831 arquivos de efeitos e 26 músicas. Em 305 imagens salvas do mesmo computador, o detector aceitou 302 com as barras compatíveis e rejeitou três da tela de login. Essa amostra não valida outras escalas nem substitui um teste autorizado com o RTC.
-
-## Perguntas para a equipe do RubinOT
-
-1. A leitura contínua dessas áreas, incluindo o Server Log e possíveis magias de outros jogadores, é permitida?
-2. Há restrições quanto às mensagens, às áreas ou à frequência das leituras?
-3. Já existe uma interface autorizada que informe IDs de efeitos, resultados de ataques, ambiente e estado de conexão? Se ainda não existir, seria possível oferecer um canal local opcional, somente de leitura, limitado aos sons que o próprio cliente decidir reproduzir?
-4. É necessário testar uma compilação específica em um ambiente indicado pela equipe antes de usar o aplicativo em servidor público?
+O teste `tempo` mede 100 chegadas simuladas de recortes de até oito magias, do quadro já em memória até o primeiro bloco com sinal no mixer. Ficam fora da medição a renderização do jogo, a captura real, as barras, o OCR, o log e a saída física. A latência durante uma partida e a compatibilidade com o anticheat dependem de testes autorizados pela equipe do RubinOT.

@@ -1,19 +1,25 @@
 # Modelo de solicitação ao suporte do RubinOT
 
-**Assunto sugerido — Avaliação do Spell Audio e proposta de integração de áudio no RTC**
+**Assunto sugerido — Avaliação do Spell Audio 2.0.0 e proposta de integração de áudio no RTC**
 
 Olá, equipe do RubinOT!
 
-Desenvolvi o [Spell Audio](https://github.com/Kikoskia/Spell-Audio), um aplicativo gratuito e de código aberto para reproduzir músicas e efeitos durante o jogo. Gostaria de confirmar com vocês se posso usar e recomendar a versão [1.2.0](https://github.com/Kikoskia/Spell-Audio/releases/tag/v1.2.0) no RTC, quais limites devo respeitar e se há um ambiente autorizado para testes.
+Desenvolvi o [Spell Audio](https://github.com/Kikoskia/Spell-Audio), um aplicativo gratuito e de código aberto para reproduzir músicas e efeitos durante o jogo. Antes de usá-lo no RTC ou recomendar o uso a outros jogadores, gostaria de pedir a avaliação de vocês sobre a [versão 2.0.0 para Windows](https://github.com/Kikoskia/Spell-Audio/releases/tag/v2.0.0).
 
-O aplicativo confere o título e o foco da janela e lê uma faixa de 48 pixels no topo para reconhecer as barras de vida e mana. O jogador pode marcar duas áreas opcionais para reconhecer palavras de magia e as últimas mensagens do Server Log. A leitura pode incluir magias de outros jogadores e transformar informações visíveis em sinais sonoros. A música é embaralhada e o app foi projetado para manter a tela de login em silêncio.
+**Vocês permitem o uso dessa versão no servidor?** O programa pode chamar atenção para informações que já aparecem na tela, inclusive ações de outros jogadores. Gostaria de confirmar quais recursos são permitidos pelas regras do RubinOT e se há restrições relacionadas ao anticheat.
 
-O processamento é local. O programa usa os áudios que o jogador já tem na própria instalação do Tibia. Não distribui esses arquivos, não salva capturas ou transcrições, não modifica o RTC, não acessa a memória do jogo, não intercepta tráfego e não envia comandos. Os testes até aqui foram feitos offline. O [guia técnico](https://github.com/Kikoskia/Spell-Audio/blob/v1.2.0/docs/REVISAO.md) detalha as áreas, frequências, limitações e testes.
+- O app verifica o título e o foco da janela e procura as barras de vida e mana no topo. Foi projetado para ficar em silêncio no login e pausar quando o jogo perde o foco.
+- No modo automático, captura a área interna da janela para localizar os painéis, normalmente a cada quatro segundos. Entre essas capturas lê regiões menores, com frequências diferentes. A leitura mais rápida procura palavras de magia em intervalos solicitados de 4 a 8 ms. O modo manual restringe a captura à faixa superior e às áreas de magia e registro escolhidas pelo usuário.
+- Usa processamento de imagem e OCR local do Windows. Pode reconhecer palavras de magia, mudanças na vida, mensagens do Server Log, avisos de conquistas e atualizações do Bestiário. Estima efeitos a partir de animações, da lista de batalha e do minimapa. O jogador também pode fornecer recortes locais de equipamentos e do mapa para associar sons e músicas.
+- O histórico opcional, desligado por padrão, sinaliza o primeiro saque observado de uma espécie por personagem. Salva apenas identificadores derivados localmente. As capturas podem incluir conversas e nomes. O programa não grava imagens ou transcrições e não envia dados.
+- Os áudios vêm da instalação local do Tibia e podem ser carregados na memória do próprio aplicativo. Nenhum áudio acompanha o projeto. O Spell Audio não modifica o RTC, não abre o processo do jogo, não lê sua memória, não intercepta tráfego, não automatiza ações e não envia comandos.
 
-**Vocês permitem esse tipo de leitura de tela e reprodução de áudio?** Se algum recurso for incompatível com as regras ou com o anticheat, poderiam indicar o que precisa ser removido ou ajustado antes de qualquer teste no servidor?
+Os testes foram feitos offline. O [guia técnico](https://github.com/Kikoskia/Spell-Audio/blob/v2.0.0/docs/REVISAO.md) detalha as áreas lidas, os intervalos, os dados locais e os testes. O [código da versão](https://github.com/Kikoskia/Spell-Audio/tree/v2.0.0) está disponível para revisão.
 
-**O RTC já oferece uma forma oficial de receber eventos de áudio?** Se não houver, vocês considerariam disponibilizar uma interface local, opcional e somente de leitura? Bastaria o RTC indicar quando iniciar ou parar a reprodução, qual efeito tocar e quando trocar a música ou o ambiente. Isso ajudaria a sincronizar magias, ataques, acertos, erros e bloqueios sem depender do OCR. O próprio cliente escolheria quais eventos disponibilizar, sem expor nomes, conversas, posições, dados de conta ou informações ocultas do jogo.
+Se algum recurso for incompatível com as regras, poderiam indicar o que precisa ser removido ou ajustado? Há um ambiente de teste autorizado ou um procedimento específico para validar a versão antes de qualquer uso em servidor público?
 
-Se preferirem implementar o recurso diretamente no RTC, fiquem à vontade para aproveitar e adaptar o código, inclusive em uma versão fechada do cliente. A [licença 0BSD](https://github.com/Kikoskia/Spell-Audio/blob/v1.2.0/LICENSE) permite esse uso. A licença cobre o código do projeto e não concede direitos sobre os áudios de terceiros.
+**O RTC já oferece uma interface oficial de eventos de áudio?** Caso ainda não exista, vocês considerariam oferecer um canal local, opcional e somente de leitura? O próprio cliente poderia decidir quais sons expor e informar quando iniciar ou parar a reprodução, quais IDs de efeito tocar juntos e quando mudar a música ou o ambiente. Isso permitiria sincronizar ataques, acertos, erros, bloqueios, criaturas e avisos do Bestiário sem depender de interpretação visual. Não seria necessário expor nomes, conversas, dados de conta, coordenadas ou informações ocultas.
+
+Se preferirem implementar o recurso diretamente no RTC, fiquem à vontade para usar, adaptar e distribuir o código, inclusive em uma versão fechada. A [licença 0BSD](https://github.com/Kikoskia/Spell-Audio/blob/v2.0.0/LICENSE) cobre o código do Spell Audio. Os direitos sobre os áudios de terceiros continuam com os respectivos titulares.
 
 Obrigado pela atenção!

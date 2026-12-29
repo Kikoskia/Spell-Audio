@@ -7,9 +7,11 @@ struct HudReading
 {
     public bool Valid;
     public double Health, Mana;
+    public Rectangle Bars;
+    public double Scale;
 }
 
-// Reconhece apenas o par horizontal na escala nativa. A moldura, as duas
+// Reconhece apenas o par horizontal. A moldura, as duas
 // legendas e os preenchimentos em sentidos opostos precisam estar visíveis.
 static class Hud
 {
@@ -43,7 +45,7 @@ static class Hud
     {
         HudReading result = Missing;
         // As duas bordas inferiores são claras, da mesma largura, com um
-        // separador de cinco ou sete pontos. Rejeita cortes nas extremidades.
+        // separador de cinco ou sete pontos na escala nativa.
         for (int y = 13; y < height; y++)
         {
             int row = y * width;
@@ -56,15 +58,30 @@ static class Hud
                 int run = x - start;
                 if (run < 128) continue;
                 int gap = start - previous - length;
-                if (previous > 0 && x < width && (gap == 5 || gap == 7) && Math.Abs(run - length) <= 2)
+                if (previous > 0 && x < width && gap >= 4 && gap <= 15 && Math.Abs(run - length) <= 5)
                 {
-                    int top = row - width * 12;
-                    double hp = Fraction(top + previous, length - 1, width, false);
-                    double mp = Fraction(top + start, run - 1, width, true);
-                    if (hp >= 0 && mp >= 0)
+                    // A primeira linha de cor fica entre 12 e 24 pixels acima
+                    // da borda, conforme a escala da interface (100% a 200%).
+                    for (int depth = 12; depth <= 24 && depth <= y; depth += 3)
                     {
-                        if (result.Valid) return Missing;
-                        result = new HudReading { Valid = true, Health = hp, Mana = mp };
+                        double scale = depth / 12d;
+                        if (Math.Min(Math.Abs(gap - 5 * scale), Math.Abs(gap - 7 * scale)) > .9) continue;
+                        int top = row - width * depth;
+                        int edge = (int)Math.Round(scale);
+                        double hp = Fraction(top + previous, length - edge, width, false, scale);
+                        if (hp < 0) continue;
+                        double mp = Fraction(top + start, run - edge, width, true, scale);
+                        if (mp < 0) continue;
+                        // Uma borda ampliada pode ocupar duas linhas.
+                        if (result.Valid)
+                        {
+                            if (result.Bars.Left == previous && result.Bars.Right == x &&
+                                y - result.Bars.Bottom <= 1) break;
+                            return Missing;
+                        }
+                        result = new HudReading { Valid = true, Health = hp, Mana = mp,
+                            Bars = Rectangle.FromLTRB(previous, y - depth, x, y), Scale = scale };
+                        break;
                     }
                 }
                 previous = start;
@@ -83,11 +100,14 @@ static class Hud
 
     // A primeira linha de preenchimento fica acima dos números. Na linha
     // central, confere a mesma divisão fora da área ocupada pela legenda.
-    static double Fraction(int top, int width, int stride, bool mana)
+    static double Fraction(int top, int width, int stride, bool mana, double scale)
     {
         int filled = 0, white = 0;
         bool ended = false;
         int center = width / 2;
+        int row = (int)Math.Round(7 * scale) * stride;
+        int half = (int)(50 * scale);
+        int first = (int)(2 * scale), end = (int)(10 * scale);
         for (int i = 0; i < width; i++)
         {
             int x = mana ? width - 1 - i : i;
@@ -98,15 +118,15 @@ static class Hud
                 if (ended) return -1;
                 filled++;
             }
-            else if (!mana || i > 1) ended = true;
+            else if (!mana || i >= first) ended = true;
 
-            if (Math.Abs(x - center) > 50)
+            if (Math.Abs(x - center) > half)
             {
-                if (Classify(pixels[top + x + stride * 7], mana) != state) return -1;
+                if (Classify(pixels[top + x + row], mana) != state) return -1;
             }
             else
             {
-                for (int y = 2; y <= 9; y++)
+                for (int y = first; y < end; y++)
                 {
                     int c = pixels[top + x + y * stride];
                     if ((c & 255) >= 200 && ((c >> 8) & 255) >= 200 && ((c >> 16) & 255) >= 200)
@@ -115,8 +135,8 @@ static class Hud
             }
         }
         // Sem cor ou sem as duas legendas, a leitura não confirma o jogo.
-        if (filled == 0 || white < 15 || white > 420) return -1;
-        return filled >= width - 1 ? 1 : (double)filled / width;
+        if (filled == 0 || white < 15 * scale * scale || white > 420 * scale * scale) return -1;
+        return filled >= width - scale ? 1 : (double)filled / width;
     }
 
     static int Classify(int color, bool mana)

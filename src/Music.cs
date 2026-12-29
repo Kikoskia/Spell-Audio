@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -8,31 +9,59 @@ using Windows.Media.Core;
 using Windows.Media.Playback;
 using Windows.Storage.Streams;
 
-// A lista contém só caminhos locais validados pelo catálogo. Mantemos uma faixa
-// em memória por vez, inclusive ao pausar e retomar a mesma sessão.
+// No máximo dois players por lista. A faixa ativa e sua substituta podem
+// coexistir durante uma transição. Uma mudança de contexto invalida a carga antiga.
 sealed partial class Music : IDisposable
 {
+    const double FadeMs = 1200;
+    const double Volume = .12;
     readonly object sync = new object();
     readonly CancellationTokenSource shutdown = new CancellationTokenSource();
     readonly Random random = new Random();
-    readonly string[] paths;
-    readonly bool muted;
-    readonly bool once;
+    readonly string[] paths, original;
+    readonly bool muted, once;
+    readonly Timer clock;
     readonly HashSet<string> failed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-    int index;
+    int index, revision, sequence, context = -1;
+    long fadeStart;
     string last;
     bool requested, loading, closed;
-    Track current;
+    Track current, previous;
 
     public volatile string Error = "";
     public volatile bool Playing;
 
     public Music(string[] paths, bool muted = false, bool once = false)
     {
-        this.paths = (paths ?? new string[0]).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        original = paths == null ? new string[0] : (string[])paths.Clone();
+        this.paths = original.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         this.muted = muted;
         this.once = once;
         index = this.paths.Length;
+        clock = new Timer(Tick, null, Timeout.Infinite, Timeout.Infinite);
+    }
+
+    // O índice é sempre o da lista de músicas original, antes do embaralhamento.
+    // Selecionar uma faixa com o monitor parado não inicia a reprodução.
+    public void SetContext(int index)
+    {
+        lock (sync)
+        {
+            if (closed || once) return;
+            if (index < 0 || index >= original.Length) index = -1;
+            if (context == index) return;
+            context = index;
+            revision++;
+            ClosePrevious();
+            if (!requested || paths.Length == 0) return;
+            if (current != null && index >= 0 && current.Path == original[index])
+            {
+                current.Context = index;
+                if (!Playing) Play(current, 1);
+                return;
+            }
+            Next();
+        }
     }
 
     public void Start()
@@ -43,8 +72,10 @@ sealed partial class Music : IDisposable
             requested = true;
             if (failed.Count == paths.Length) failed.Clear();
             Error = "";
-            if (current == null) Next();
-            else if (current.Ready) Play();
+            clock.Change(40, 40);
+            if (current != null && current.Context == context && !current.Ended.Task.IsCompleted)
+                Play(current, 1);
+            else Next();
         }
     }
 
@@ -52,30 +83,32 @@ sealed partial class Music : IDisposable
     {
         lock (sync)
         {
-            requested = false;
-            Playing = false;
-            if (current == null || !current.Ready) return;
+            if (closed) return;
+            requested = Playing = false;
+            revision++;
+            clock.Change(Timeout.Infinite, Timeout.Infinite);
+            ClosePrevious();
+            if (current == null) return;
             try
             {
                 current.Player.IsMuted = true;
                 current.Player.Pause();
             }
-            catch (Exception) { Finish(current, false); }
+            catch (Exception) { Finish(false); }
         }
     }
 
-    // O monitor decide quando a música pode tocar. Um carregamento que terminou
-    // após perder o foco deve ficar em silêncio até o próximo Start.
-    void Play()
+    void Play(Track track, double level)
     {
-        if (closed || !requested || Playing || current.Ended.Task.IsCompleted) return;
+        if (closed || !requested || track.Ended.Task.IsCompleted) return;
         try
         {
-            current.Player.IsMuted = muted;
-            current.Player.Play();
+            track.Player.Volume = muted ? 0 : Volume * level;
+            track.Player.IsMuted = muted;
+            track.Player.Play();
             Playing = true;
         }
-        catch (Exception) { Finish(current, false); }
+        catch (Exception) { Finish(false); }
     }
 
     string NextPath()
@@ -102,83 +135,142 @@ sealed partial class Music : IDisposable
 
     void Next()
     {
-        if (closed || !requested || loading || current != null) return;
+        if (closed || !requested || loading || previous != null) return;
         if (failed.Count == paths.Length)
         {
-            Error = "Não foi possível tocar as músicas. Confira o suporte a Ogg Vorbis no Windows.";
+            Error = once ? "Não foi possível tocar o efeito selecionado." :
+                "Não foi possível tocar as músicas. Confira o suporte a Ogg Vorbis no Windows.";
+            requested = Playing = false;
+            clock.Change(Timeout.Infinite, Timeout.Infinite);
+            // A próxima faixa pode ter falhado antes de a anterior chegar ao fim.
+            // Nesse caso também encerramos qualquer áudio ainda ativo.
+            ClosePrevious();
+            if (current != null) current.Dispose();
+            current = null;
             return;
         }
         string path;
-        do { path = NextPath(); } while (failed.Contains(path));
+        if (context >= 0 && !failed.Contains(original[context])) path = original[context];
+        else do { path = NextPath(); } while (failed.Contains(path));
         loading = true;
+        var track = new Track { Path = path, Context = context };
+        int ticket = revision;
         var cancellation = shutdown.Token;
-        Task.Run(() => Load(path, cancellation));
+        Task.Run(() => Load(track, ticket, cancellation));
     }
 
-    async Task Load(string path, CancellationToken cancellation)
+    async Task Load(Track track, int ticket, CancellationToken cancellation)
     {
-        lock (sync) if (closed) return;
-        var track = new Track();
         try
         {
-            // O Windows pode demorar para abrir a fonte. Não segure a trava
-            // da interface enquanto o arquivo é lido ou o player é criado.
-            await track.Read(path, cancellation).ConfigureAwait(false);
+            await track.Read(track.Path, cancellation).ConfigureAwait(false);
             cancellation.ThrowIfCancellationRequested();
+            lock (sync)
+            {
+                if (closed || ticket != revision) return;
+            }
             track.Prepare(muted);
+            using (cancellation.Register(() => track.Opened.TrySetCanceled()))
+            {
+                var ready = await Task.WhenAny(track.Opened.Task, track.Ended.Task, Task.Delay(8000))
+                    .ConfigureAwait(false);
+                track.Ready = ready == track.Opened.Task && !track.Opened.Task.IsCanceled &&
+                              !track.Ended.Task.IsCompleted;
+            }
+        }
+        catch (Exception) { track.Ready = false; }
+        finally
+        {
             lock (sync)
             {
                 loading = false;
-                if (closed) { track.Dispose(); return; }
-                current = track;
-            }
-
-            var ready = await Task.WhenAny(track.Opened.Task, track.Ended.Task, Task.Delay(8000))
-                .ConfigureAwait(false);
-            lock (sync)
-            {
-                if (current != track) return;
-                if (ready != track.Opened.Task || track.Ended.Task.IsCompleted)
+                if (closed || ticket != revision || !requested || !track.Ready)
                 {
-                    Finish(track, false);
-                    return;
+                    track.Dispose();
+                    if (!closed && ticket == revision && !track.Ready) failed.Add(track.Path);
+                    if (!closed && requested &&
+                        (current == null || current.Context != context || !Playing)) Next();
                 }
-                track.Ready = true;
-                Play();
-            }
-            bool success = await track.Ended.Task.ConfigureAwait(false);
-            lock (sync) Finish(track, success);
-        }
-        catch (Exception)
-        {
-            lock (sync)
-            {
-                if (current == track) Finish(track, false);
                 else
                 {
-                    loading = false;
-                    track.Dispose();
-                    if (closed) return;
-                    failed.Add(path);
-                    Next();
+                    previous = current;
+                    if (!Playing || (previous != null && previous.Ended.Task.IsCompleted))
+                        ClosePrevious();
+                    track.Ordinal = ++sequence;
+                    current = track;
+                    fadeStart = Stopwatch.GetTimestamp();
+                    Play(track, previous == null ? 1 : 0);
                 }
             }
         }
     }
 
-    void Finish(Track track, bool success)
+    // A troca é iniciada na mudança de contexto ou perto do final da faixa.
+    // A versão sem som segue o mesmo relógio e mantém os dois players mudos.
+    void Tick(object unused)
     {
-        if (track != current) return;
-        current = null;
+        lock (sync)
+        {
+            if (closed || !requested || current == null) return;
+            try
+            {
+                if (current.Ended.Task.IsCompleted)
+                {
+                    Finish(current.Ended.Task.Result);
+                    return;
+                }
+                if (previous != null)
+                {
+                    double ms = (Stopwatch.GetTimestamp() - fadeStart) * 1000d / Stopwatch.Frequency;
+                    double t = Math.Min(1, ms / FadeMs);
+                    if (t >= 1 || previous.Ended.Task.IsCompleted) ClosePrevious();
+                    else
+                    {
+                        if (!muted)
+                        {
+                            current.Player.Volume = t * Volume;
+                            previous.Player.Volume = (1 - t) * Volume;
+                        }
+                        return;
+                    }
+                }
+                if (once || loading || !Playing) return;
+                var session = current.Player.PlaybackSession;
+                var duration = session.NaturalDuration.TotalMilliseconds;
+                if (duration > 2 * FadeMs && duration - session.Position.TotalMilliseconds <= FadeMs + 650)
+                    Next();
+            }
+            catch (Exception) { Finish(false); }
+        }
+    }
+
+    void ClosePrevious()
+    {
+        if (previous == null) return;
+        previous.Dispose();
+        previous = null;
+        if (current != null && Playing && !closed && !muted)
+        {
+            try { current.Player.Volume = Volume; }
+            catch (Exception) { current.Ended.TrySetResult(false); }
+        }
+    }
+
+    void Finish(bool success)
+    {
+        if (current == null) return;
         Playing = false;
-        track.Dispose();
+        ClosePrevious();
+        if (!success) failed.Add(current.Path);
+        current.Dispose();
+        current = null;
         if (once)
         {
             requested = false;
+            clock.Change(Timeout.Infinite, Timeout.Infinite);
             if (!closed && !success) Error = "Não foi possível tocar o efeito selecionado.";
             return;
         }
-        if (!success) failed.Add(last);
         Next();
     }
 
@@ -188,10 +280,13 @@ sealed partial class Music : IDisposable
         {
             if (closed) return;
             closed = true;
+            requested = Playing = false;
+            clock.Dispose();
             shutdown.Cancel();
             shutdown.Dispose();
-            requested = Playing = false;
-            if (current != null) Finish(current, false);
+            ClosePrevious();
+            if (current != null) current.Dispose();
+            current = null;
         }
     }
 
@@ -205,6 +300,9 @@ sealed partial class Music : IDisposable
         public MediaPlayer Player;
         public MediaSource Source;
         public bool Ready;
+        public string Path;
+        public int Context;
+        public int Ordinal;
 
         public void OnOpened(MediaPlayer sender, object args) { Opened.TrySetResult(true); }
         public void OnFailed(MediaPlayer sender, MediaPlayerFailedEventArgs args) { Ended.TrySetResult(false); }

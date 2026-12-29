@@ -2,75 +2,60 @@
 
 > **O código é livre. Pode usar, copiar, modificar, melhorar, distribuir e até vender, sem precisar pedir permissão, dar crédito ou publicar suas alterações.** A equipe do RubinOT também está convidada a aproveitar qualquer parte do código diretamente no RTC, inclusive em versões de código fechado. A [licença 0BSD](LICENSE) vale para o código do Spell Audio. Os áudios, as marcas e outros recursos de terceiros continuam sob os direitos dos respectivos titulares.
 
-O Spell Audio toca músicas e efeitos da sua instalação do Tibia no Windows. Ele reconhece palavras de magia, mudanças na barra de vida e mensagens visíveis no **Server Log** do RubinOT.
+O Spell Audio é um aplicativo para Windows que toca músicas e efeitos da sua instalação do Tibia conforme o que aparece na janela do RubinOT. A versão **2.0.0** localiza as áreas de leitura automaticamente e permite que magias, impactos, criaturas e avisos soem ao mesmo tempo.
 
-**[Baixar para Windows x64](https://github.com/Kikoskia/Spell-Audio/releases/latest)** · [Revisão técnica](docs/REVISAO.md) · [Pedido ao suporte do RubinOT](docs/SUPORTE.md) · [Magias mapeadas](src/magias.txt)
+**[Baixar SpellAudio.exe para Windows x64](https://github.com/Kikoskia/Spell-Audio/releases/latest/download/SpellAudio.exe)** · [Versões e código-fonte](https://github.com/Kikoskia/Spell-Audio/releases) · [Revisão técnica](docs/REVISAO.md) · [Modelo de pedido ao suporte](docs/SUPORTE.md)
 
 > [!IMPORTANT]
-> A licença do código não dá autorização para usar o programa no RubinOT. O projeto é independente e os testes foram feitos offline. Aguarde a autorização da equipe antes de abrir o app junto com o RTC.
+> A autorização para usar o aplicativo no RTC depende da equipe do RubinOT. Os testes foram feitos offline. Aguarde a autorização antes de abrir o programa junto com o jogo.
 
-![Spell Audio com uma pasta de exemplo e a contagem do catálogo local](docs/interface.png)
-
-## O que mudou na versão 1.2.0
-
-- **Menos áreas para marcar.** Você pode pular as magias, o log ou ambos. A seleção fica dentro da janela do jogo. Sem OCR do Windows, a etapa do log é dispensada.
-- **Combate.** O app diferencia dano causado e recebido, descarta resultados atrasados do OCR e reduz repetições ao reler o log. Uma magia reconhecida pelo formato das letras já pode tocar enquanto o OCR procura outras linhas.
-- **Inicialização e áudio.** O app prepara primeiro um som por magia e por efeito frequente. Na instalação testada, isso reduziu a carga inicial de 108 para 52 arquivos e manteve as 107 magias disponíveis. As variações carregam em segundo plano. A primeira reprodução de um efeito fora do cache ainda pode demorar.
-
-## Como baixar
-
-Em [Releases](https://github.com/Kikoskia/Spell-Audio/releases), abra a versão mais recente e baixe **SpellAudio.exe** na seção **Assets**. É um arquivo portátil. Os dois pacotes *Source code* são para quem quer revisar ou compilar o projeto.
-
-Você precisa do Windows 10 ou 11 de 64 bits, .NET Framework 4.8, suporte a Ogg Vorbis e uma instalação local do Tibia com os sons. Para ler o Server Log e ampliar o reconhecimento de magias, o app usa o OCR do Windows. Ele tenta primeiro o inglês dos EUA e depois os idiomas do perfil.
-
-O executável não tem assinatura digital. Confira o SHA-256 publicado na página da versão antes de abrir o arquivo.
+![Janela do Spell Audio 2.0 com uma pasta de exemplo, contagem do catálogo e progresso do carregamento](docs/interface.png)
 
 ## Como usar depois da autorização
 
-1. **Escolher pasta** — o Spell Audio procura o Tibia em `%LOCALAPPDATA%\Tibia`. Se necessário, escolha a pasta da instalação ou uma das subpastas `packages`, `packages\Tibia` ou `sounds`. Aguarde o carregamento inicial.
-2. Entre com o personagem no RTC e deixe as **barras horizontais de vida e mana no topo**. Se quiser efeitos do registro de combate, abra a aba **Server Log** com o horário das mensagens visível.
-3. Clique em **Iniciar** e confirme a autorização. Você tem três segundos para trazer o jogo para a frente.
-4. Arraste o mouse em volta das palavras amarelas das magias. Uma área de 400 × 150 pixels é um bom ponto de partida. Na segunda etapa, marque as últimas duas ou três linhas do Server Log, incluindo o horário. Use **Enter** para pular cada área ou **Esc** para cancelar tudo.
-5. Para encerrar, volte ao Spell Audio na barra de tarefas e clique em **Parar**. Use o mixer do Windows para ajustar o volume.
+1. Baixe **SpellAudio.exe** em *Releases → Assets*. O executável é portátil e não tem assinatura digital. Confira o SHA-256 na página da versão.
+2. Abra o app. Ele procura o Tibia em `%LOCALAPPDATA%\Tibia`. Se precisar, clique em **Escolher pasta** e indique a instalação do Tibia ou a subpasta `sounds`. Não é preciso apontar a pasta do RubinOT.
+3. Entre com o personagem e mantenha as barras horizontais de vida e mana no topo. Para o registro de combate, deixe a aba **Server Log** aberta e o horário das mensagens visível, de preferência com os segundos.
+4. Clique em **Iniciar**. Depois da confirmação, você tem três segundos para voltar à janela do jogo. No modo automático, o app encontra as áreas sozinho e refaz a leitura se a janela mudar de tamanho ou posição.
+5. Para encerrar a sessão, volte ao app pela barra de tarefas e clique em **Parar**. O volume pode ser ajustado pelo mixer do Windows.
 
-Se pular as duas áreas, o app lê apenas a faixa superior da janela para controlar a música e o efeito de perda de vida. Para mudar a seleção, clique em **Parar** e depois em **Iniciar**.
+O botão **Iniciar** fica disponível assim que os sons prioritários estão na memória. O restante carrega em segundo plano. Para reduzir a espera pelo primeiro uso de efeitos raros, aguarde o fim da carga indicada na janela.
 
-### Quando o som fica desligado
+### Se alguma área não for reconhecida
 
-O app só libera o áudio depois de conferir o título da janela com o personagem e reconhecer as duas barras no topo. Na tela de login, deixa a música por conta do RubinOT. Se a janela perder o foco ou as barras sumirem, o áudio entra em pausa. Mudanças no título, no tamanho ou na posição da janela encerram a sessão.
+Mantenha o jogo visível em um único monitor. Confira as barras superiores, a aba ativa e a escala da interface. Alguns painéis podem passar despercebidos em escalas fracionárias. Se precisar, clique em **Parar → Iniciar** e marque a opção de seleção manual. Arraste sobre as palavras amarelas das magias e depois sobre as últimas linhas do Server Log. **Enter** pula uma área e **Esc** cancela. Nesse modo, os demais painéis ficam fora da leitura e mover a janela encerra a sessão.
 
-Se o app ficar em pausa dentro do jogo, confira o layout das barras, o foco e a visibilidade das áreas marcadas. Barras vazias, outra escala de interface ou uma captura bloqueada podem impedir o reconhecimento. O app não tenta contornar bloqueios de captura.
+O app aguarda a janela do personagem e as barras de vida e mana antes de liberar o áudio. A tela de login fica por conta do RubinOT. Perder o foco, minimizar o jogo ou deixar de exibir as barras pausa a reprodução. Trocar de personagem exige iniciar outra sessão.
 
-## O que dá para ouvir
+## O que mudou na versão 2.0
 
-| Fonte | Comportamento |
+| Recurso | Como funciona |
 | --- | --- |
-| Música | Toca as faixas locais em ordem aleatória, sem repetir até terminar a lista. A seleção independe da cidade ou região. |
-| Palavras das magias | São 107 frases mapeadas, oito delas com reconhecimento rápido por forma. O OCR complementa a leitura. |
-| Barra de vida | Uma queda visível pode acionar um impacto genérico. A barra sozinha não identifica o atacante ou a arma. |
-| Server Log opcional | Mensagens em inglês com horário podem indicar dano, falha de ataque, bloqueio, uso de poções e runas, saque ou avanço de nível. O nome no saque ajuda a estimar a família da criatura. |
-| Regras locais opcionais | Você pode associar uma mensagem exata do Server Log a outro efeito ou arquivo do catálogo. Consulte o [formato das regras](docs/REVISAO.md#regras-locais). |
+| Efeitos em memória | A carga se ajusta à RAM disponível. Nesta instalação, os 831 arquivos de efeitos ocuparam cerca de 661 MiB em PCM estéreo. A memória total do processo é maior. |
+| Sons simultâneos | O mixer reserva até 24 vozes para combate, 8 para criaturas, 4 para ambiente e 4 para avisos. Há controle de prioridade, balanço estéreo e limitação de picos. |
+| Magias e combate | [107 frases](src/magias.txt), oito padrões rápidos e OCR complementar. A barra de vida e o Server Log ajudam a reconhecer dano, ataques, erros, bloqueios, runas, poções e saque. |
+| Animações e criaturas | Mudanças locais de cor sugerem fogo, energia ou gelo, com posição estéreo aproximada. O saque e uma espécie isolada na lista de batalha ajudam a estimar sons de criaturas. |
+| Bestiário e conquistas | Mensagens visíveis de progresso, tarefas, missões e conquistas podem disparar avisos. Com o histórico opcional, o app também sinaliza o primeiro saque reconhecido de cada espécie por personagem. |
+| Música e ambiente | As faixas locais tocam em ordem embaralhada, com transições suaves. Mensagens de entrada podem indicar ambientes. O minimapa pode sugerir litoral. [Regras e recortes locais](docs/REVISAO.md#regras-locais) permitem associar uma música à região e um som à arma visível. |
 
-**A reprodução automática depende de pistas visíveis.** Na instalação usada nos testes, o app encontrou 831 arquivos de efeitos e 26 músicas. O catálogo descrevia 598 eventos sonoros, vários com mais de uma variação. As regras locais permitem associar outros efeitos às mensagens do log.
+**O que os números significam.** Na instalação usada nos testes, o catálogo tinha 598 eventos, 831 arquivos de efeitos e 26 músicas. Alguns eventos têm várias gravações. Ter todos os arquivos em memória elimina a leitura e a decodificação no primeiro uso de um efeito já carregado. A captura, o reconhecimento e a saída de áudio continuam levando tempo.
 
-Uma animação sem texto pode passar despercebida. Se o RTC não exibir uma mensagem de erro ou bloqueio, o app não tem como distinguir esses resultados com segurança. Também pode reconhecer magias de outros jogadores, perder mensagens sobrepostas ou tocar um som atrasado. O app não recebe eventos internos do servidor.
-
-Uma [interface oficial de eventos de áudio](docs/SUPORTE.md) permitiria sincronizar os sons com mais precisão. A proposta depende da equipe do RTC. Esta versão funciona sem essa interface.
+**O que ainda depende do RTC.** A leitura visual pode confundir ações de outros jogadores, deixar passar eventos sobrepostos e interpretar uma animação de forma incorreta. Um saque novo para o app pode ser de uma criatura que o personagem já derrotou antes. Os alertas são aproximações, inclusive o som de atualização do Bestiário. A identificação exata de cada ataque, região e progresso dependeria de uma [interface oficial de eventos](docs/SUPORTE.md).
 
 ## Privacidade
 
-O app lê o título da janela, uma faixa de 48 pixels no topo e as áreas marcadas. Evite incluir chats, notificações ou dados pessoais. O processamento é local, sem gravar capturas, transcrições ou histórico em disco. O único dado salvo automaticamente após uma escolha manual é o caminho da pasta, em `%LOCALAPPDATA%\SpellAudio\pasta.txt`.
+O modo automático faz capturas periódicas da área interna da janela do jogo para localizar os painéis. Entre essas capturas, analisa recortes menores. Chats, nomes e outras janelas sobrepostas podem aparecer nas imagens. Todo o processamento ocorre no computador. O programa não grava capturas nem transcrições, não modifica o RTC, não acessa a memória do jogo, não intercepta pacotes e não envia comandos.
 
-O Spell Audio não modifica o jogo, não acessa a memória do cliente, não intercepta pacotes e não envia comandos. Não é necessário indicar a pasta do RubinOT. Nenhum áudio da CipSoft acompanha o executável ou o código-fonte.
+O caminho escolhido fica em `%LOCALAPPDATA%\SpellAudio\pasta.txt`. O histórico por personagem vem **desativado**. Se você optar por usá-lo, o app salva identificadores derivados do personagem e da espécie em `historico-v1.dat` na mesma pasta. Para apagar o histórico, feche o app e exclua esse arquivo. A [revisão técnica](docs/REVISAO.md) detalha os limites e os arquivos opcionais.
 
-## Como compilar
+## Requisitos e compilação
 
-Baixe o código-fonte, extraia o pacote e abra **Compilar.cmd**. O script usa o compilador C# do próprio Windows e gera `bin\SpellAudio.exe`. Não exige o Visual Studio nem privilégios de administrador.
+Use Windows 10 ou 11 de 64 bits, .NET Framework 4.8, suporte a Ogg Vorbis e uma instalação local do Tibia com os sons. O OCR do Windows amplia o reconhecimento de magias e permite ler avisos, lista de batalha e Server Log. O app tenta o inglês dos EUA e depois os idiomas do perfil. Sem OCR, continuam disponíveis os padrões rápidos de magia, as barras, a música e a análise visual.
 
-Para rodar os testes básicos, execute `.\Compilar.cmd testes` no terminal. O [guia de revisão](docs/REVISAO.md) explica os testes opcionais com áudio silenciado.
+Para compilar, baixe o *Source code (zip)* da versão, extraia o conteúdo e execute `Compilar.cmd`. O script usa o compilador C# do Windows e gera `bin\SpellAudio.exe`. Não exige Visual Studio nem privilégios de administrador. Para rodar a suíte básica no PowerShell, use `.\Compilar.cmd testes`. Veja os [testes adicionais](docs/REVISAO.md#testes-offline) para validar o áudio, o OCR e o cache.
 
 ## Quer contribuir?
 
-Pode abrir uma [issue](https://github.com/Kikoskia/Spell-Audio/issues) com a versão do app, a escala do Windows, o que aconteceu e o resultado esperado. Para enviar uma correção, faça um fork, rode os testes e abra um pull request. Use exemplos fictícios nos testes e deixe de fora áudios do jogo, capturas de conversas, nomes de personagens e dados de conta.
+Abra uma [issue](https://github.com/Kikoskia/Spell-Audio/issues) com a versão do app, a escala da interface, o que aconteceu e o que você esperava. Também pode fazer um fork, rodar os testes e enviar um pull request. Use exemplos fictícios e deixe de fora áudios do jogo, capturas de conversas, nomes de personagens e dados de conta.
 
-Projeto sem vínculo com a CipSoft ou com a equipe do RubinOT. O código é fornecido sem garantia, conforme a [licença 0BSD](LICENSE).
+Projeto independente, sem vínculo com a CipSoft ou com a equipe do RubinOT. Nenhum áudio do jogo acompanha o código ou o executável. O código é fornecido sem garantia, conforme a [licença 0BSD](LICENSE).

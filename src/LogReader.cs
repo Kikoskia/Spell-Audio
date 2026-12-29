@@ -21,6 +21,13 @@ sealed class LogReader
         mask = null;
     }
 
+    // A máscara é consumida antes da primeira espera assíncrona. Cada região
+    // deve usar um leitor próprio, com apenas uma operação em andamento.
+    public Task<List<string>> ReadText(Bitmap crop)
+    {
+        return Read(Mask(crop), crop.Width, crop.Height);
+    }
+
     // A máscara vale até a próxima captura. O chamador copia apenas as
     // mudanças que precisam de OCR, antes de enviá-las à tarefa em segundo plano.
     public byte[] Mask(Bitmap frame)

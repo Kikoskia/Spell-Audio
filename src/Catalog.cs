@@ -25,6 +25,13 @@ sealed class Catalog
 
     public readonly string Folder;
     public readonly string[] Music;
+    readonly List<int> trackIds = new List<int>();
+    readonly Dictionary<int, int> trackIndexes = new Dictionary<int, int>();
+    public readonly Dictionary<int, int> Ambients = new Dictionary<int, int>();
+    // Os IDs do catálogo não são contíguos. O índice depende das faixas instaladas.
+    internal int TrackId(int index) { return trackIds[index]; }
+    internal bool TryTrack(int id, out int index) { return trackIndexes.TryGetValue(id, out index); }
+
     // LocalClips usa o ID do arquivo. Effects usa o ID do evento, que pode ter várias versões.
     public readonly Dictionary<int, string> LocalClips = new Dictionary<int, string>();
     public readonly Dictionary<int, Cue> Effects = new Dictionary<int, Cue>();
@@ -176,6 +183,7 @@ sealed class Catalog
         var events = new Dictionary<int, int[]>();
         var clips = new HashSet<int>();
         var tracks = new SortedDictionary<int, int>();
+        var beds = new Dictionary<int, int>();
         foreach (var record in Fields(raw))
         {
             if (record.Tag < 1 || record.Tag > 5) continue;
@@ -195,7 +203,9 @@ sealed class Catalog
             else if (record.Tag == 3)
             {
                 // O campo 2 é o som de fundo. Os demais sons do ambiente já são eventos.
-                clips.Add(fields.FirstOrDefault(f => f.Tag == 2).Number);
+                int bed = fields.FirstOrDefault(f => f.Tag == 2).Number;
+                clips.Add(bed);
+                beds[id] = bed;
             }
             else if (record.Tag == 4)
             {
@@ -224,14 +234,29 @@ sealed class Catalog
         }
 
         // Uma música nunca entra no mixer de efeitos, mesmo com uma referência cruzada.
-        var music = tracks.Values.Where(files.ContainsKey).Select(key => files[key])
-            .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-        var songs = new HashSet<string>(music, StringComparer.OrdinalIgnoreCase);
+        var music = new List<string>();
+        var songs = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        foreach (var track in tracks)
+        {
+            string path;
+            if (!files.TryGetValue(track.Value, out path)) continue;
+            int index;
+            if (!songs.TryGetValue(path, out index))
+            {
+                index = music.Count;
+                music.Add(path);
+                songs.Add(path, index);
+                trackIds.Add(track.Key);
+            }
+            trackIndexes.Add(track.Key, index);
+        }
         foreach (int id in clips)
         {
             string path;
-            if (files.TryGetValue(id, out path) && !songs.Contains(path)) LocalClips.Add(id, path);
+            if (files.TryGetValue(id, out path) && !songs.ContainsKey(path)) LocalClips.Add(id, path);
         }
+        foreach (var bed in beds)
+            if (LocalClips.ContainsKey(bed.Value)) Ambients.Add(bed.Key, bed.Value);
         foreach (var pair in events)
         {
             var paths = pair.Value.Where(LocalClips.ContainsKey).Select(key => LocalClips[key])
@@ -239,7 +264,7 @@ sealed class Catalog
             if (paths.Length == 0) continue;
             Effects.Add(pair.Key, new Cue { Id = pair.Key, Words = "", Paths = paths });
         }
-        return music;
+        return music.ToArray();
     }
 
     // Protobuf permite tanto um campo por ID quanto uma sequência compactada de IDs.

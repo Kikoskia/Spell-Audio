@@ -30,7 +30,7 @@ sealed class CueFilter
 
 // Todos os métodos que alteram a sessão rodam na thread da interface.
 // O OCR recebe só uma cópia da máscara binária, nunca o bitmap da área.
-sealed class CastMonitor : IDisposable
+sealed partial class CastMonitor : IDisposable
 {
     readonly Target target;
     readonly Catalog catalog;
@@ -38,15 +38,16 @@ sealed class CastMonitor : IDisposable
     readonly Pulse timer;
     readonly CueFilter filter = new CueFilter();
     readonly Stopwatch clock = Stopwatch.StartNew();
-    readonly int width, height;
+    int width, height;
     bool supportsOcr;
     readonly Events events;
     readonly GameGate gate = new GameGate();
     readonly LogReader reader;
     readonly Music music;
-    Music ambient;
+    readonly Music[] ambient = new Music[4];
+    int ambientSlot;
     readonly Random variation = new Random();
-    readonly Bitmap strip;
+    Bitmap strip;
     Bitmap logFrame;
     byte[] logMask;
     bool readingLog, wasActive, logDisabled;
@@ -72,7 +73,7 @@ sealed class CastMonitor : IDisposable
     public string Warning { get; private set; }
 
     public CastMonitor(Target target, Catalog catalog, SoundBus audio, Events events, bool supportsOcr,
-        Action<bool> onPause, Action<string> onError)
+        Action<bool> onPause, Action<string> onError, References references = null)
     {
         this.target = target;
         this.catalog = catalog;
@@ -81,7 +82,8 @@ sealed class CastMonitor : IDisposable
         events.Reset();
         music = new Music(catalog.Music);
         strip = new Bitmap(target.TopStrip.Width, target.TopStrip.Height, PixelFormat.Format32bppArgb);
-        if (supportsOcr && !target.LogArea.IsEmpty) reader = new LogReader();
+        this.references = references ?? new References();
+        if (supportsOcr && (target.Automatic || !target.LogArea.IsEmpty)) reader = new LogReader();
         this.supportsOcr = supportsOcr;
         this.onPause = onPause;
         this.onError = onError;
@@ -94,16 +96,27 @@ sealed class CastMonitor : IDisposable
     void Release()
     {
         gate.Observe(false, 0);
-        generation++;
         music.Stop();
-        if (ambient != null) { ambient.Dispose(); ambient = null; }
+        for (int i = 0; i < ambient.Length; i++)
+            if (ambient[i] != null) { ambient[i].Dispose(); ambient[i] = null; }
+        using (var g = Graphics.FromImage(strip)) g.Clear(Color.Black);
+        nextHud = nextLayout = 0;
+        ResetCrops();
+        layout = null;
+        if (target.Automatic) target.SetAreas(Rectangle.Empty, Rectangle.Empty);
+        audio.Stop();
+    }
+
+    void ResetCrops(bool keepSpell = false)
+    {
+        generation++;
+        ClearScene();
         if (logFrame != null) { logFrame.Dispose(); logFrame = null; }
         if (reader != null) reader.Clear();
-        using (var g = Graphics.FromImage(strip)) g.Clear(Color.Black);
         logMask = null;
-        nextHud = nextLog = 0;
+        nextLog = 0;
         events.Reset();
-        filter.Reset();
+        if (!keepSpell) filter.Reset();
         session++;
         if (frame != null) frame.Dispose();
         frame = null;
@@ -111,7 +124,6 @@ sealed class CastMonitor : IDisposable
         matches = null;
         pending = false;
         nextOcr = 0;
-        audio.Stop();
     }
 
     bool Visible(bool verifyStrip = false)
@@ -119,6 +131,11 @@ sealed class CastMonitor : IDisposable
         if (stopped) return false;
         switch (target.Check(verifyStrip))
         {
+            case Target.State.Resized:
+                Pause();
+                strip.Dispose();
+                strip = new Bitmap(target.TopStrip.Width, target.TopStrip.Height, PixelFormat.Format32bppArgb);
+                return false;
             case Target.State.Changed:
                 onError("A janela ou o personagem mudou. Inicie de novo depois de entrar no jogo.");
                 return false;
@@ -163,44 +180,58 @@ sealed class CastMonitor : IDisposable
             paused = false;
             wasActive = true;
             timer.Interval = PollInterval(target.Area.Size);
+            SyncMusic();
             music.Start();
             onPause(false);
         }
         if (!string.IsNullOrEmpty(music.Error)) Warn("Música indisponível.");
+        if (events.HistoryUnavailable) Warn("Histórico local indisponível.");
         int id = events.Health(hud.Health, now);
         if (id != 0) Effect(id);
         return true;
     }
 
-    void Effect(int id)
+    void Effect(int id, float pan = 0, bool visual = false)
     {
         if (!gate.Active || stopped || paused) return;
-        string stream;
+        string[] paths;
         if (id < 0)
         {
+            string stream;
             if (!catalog.LocalClips.TryGetValue(-id, out stream)) return;
+            paths = new[] { stream };
         }
         else
         {
             Cue cue;
             if (!catalog.Effects.TryGetValue(id, out cue)) return;
-            if (!audio.StreamInstead(cue)) { audio.PlayEffect(cue); return; }
-            stream = cue.Paths[variation.Next(cue.Paths.Length)];
+            paths = cue.Paths;
         }
-        if (ambient != null) ambient.Dispose();
-        ambient = new Music(new[] { stream }, false, true);
-        ambient.Start();
+        if (!impacts.Allow(id, visual, clock.Elapsed.TotalSeconds) || audio.Effect(id, paths, pan)) return;
+        if (paths.Length == 0) return;
+        int slot = ambientSlot;
+        ambientSlot = (slot + 1) % ambient.Length;
+        if (ambient[slot] != null) ambient[slot].Dispose();
+        ambient[slot] = new Music(new[] { paths[variation.Next(paths.Length)] }, false, true);
+        ambient[slot].Start();
     }
 
     void CheckLog()
     {
         double now = clock.Elapsed.TotalSeconds;
-        if (reader == null || logDisabled || readingLog || now < nextLog) return;
+        if (reader == null || logDisabled || readingLog || now < nextLog || target.LogArea.IsEmpty) return;
         nextLog = now + .085;
         var box = target.LogArea;
         if (logFrame == null) logFrame = new Bitmap(box.Width, box.Height, PixelFormat.Format32bppArgb);
-        target.Capture(box, logFrame);
-        if (!Visible()) return;
+        if (target.Automatic)
+        {
+            if (!CaptureLog(true)) return;
+        }
+        else
+        {
+            target.Capture(box, logFrame);
+            if (!Visible()) return;
+        }
         var current = reader.Mask(logFrame);
         if (SameMask(logMask, current)) return;
         logMask = (byte[])current.Clone();
@@ -222,10 +253,13 @@ sealed class CastMonitor : IDisposable
                 return;
             }
             if (stopped || logDisabled || token != generation || !Ready()) return;
+            if (target.Automatic && !CaptureLog(false)) return;
             // Mesmo atrasadas, as linhas passam a fazer parte da referência.
             // Assim não voltam a tocar quando uma linha nova chega.
             double now = clock.Elapsed.TotalSeconds;
-            foreach (int id in events.Observe(lines, now, Timely(now - logStarted))) Effect(id);
+            foreach (int id in events.Observe(lines, now, !primeLog && Timely(now - logStarted))) Effect(id);
+            primeLog = false;
+            SyncMusic();
         }
         catch (Exception)
         {
@@ -265,6 +299,7 @@ sealed class CastMonitor : IDisposable
             double now = clock.Elapsed.TotalSeconds;
             if (scanning && supportsOcr && now - ocrStarted > OcrTimeout) DisableSpellOcr();
             if (readingLog && !logDisabled && now - logStarted > OcrTimeout) DisableLog();
+            if (target.Automatic && !Track(now)) return;
             if (target.Area.IsEmpty) { CheckLog(); return; }
             if (frame == null)
             {
@@ -337,8 +372,8 @@ sealed class CastMonitor : IDisposable
         {
             int count = 0;
             for (int i = y * w, end = i + w; i < end && count < 6; i++) count += data[i];
-            if (count == 0) rows = 0;
-            else if (count >= 6 && ++rows == 4 && ++bands > found) return true;
+            if (count < 6) rows = 0;
+            else if (++rows == 4 && ++bands > found) return true;
         }
         return false;
     }
@@ -361,7 +396,8 @@ sealed class CastMonitor : IDisposable
         try
         {
             List<Cue> result;
-            try { result = await Task.Run(async () => catalog.Match(await Sight.OcrOnly(snapshot, width, height))); }
+            int w = width, h = height;
+            try { result = await Task.Run(async () => catalog.Match(await Sight.OcrOnly(snapshot, w, h))); }
             catch (Exception)
             {
                 if (!stopped && token == session) DisableSpellOcr();

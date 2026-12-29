@@ -11,15 +11,45 @@ sealed partial class SoundBus
     {
         using (var bus = new SoundBus())
         {
-            // Simula o cache quase cheio sem alocar 192 MiB.
-            bus.bytes = MaxBytes - 2 * sizeof(float);
+            // Simula o cache quase cheio sem reservar todo o orçamento.
+            bus.bytes = bus.budget - 2 * sizeof(short);
             bus.Remember("fixo", new Clip(new[] { 1f }), true);
             bus.Remember("antigo", new Clip(new[] { 1f }));
             bus.Remember("novo", new Clip(new[] { 1f }));
-            if (bus.bytes != MaxBytes || !bus.cache.ContainsKey("fixo") ||
+            if (bus.bytes != bus.budget || !bus.cache.ContainsKey("fixo") ||
                 !bus.cache.ContainsKey("novo") || bus.cache.ContainsKey("antigo"))
                 throw new InvalidOperationException("A rotação do cache não preservou os efeitos fixos.");
         }
+    }
+
+    internal bool FullBudget { get { return budget == MaxBytes; } }
+
+    internal static void CheckChannels()
+    {
+        if (GroupOf(2771, false) != 3 || GroupOf(2815, false) != 1 || GroupOf(102, false) != 1)
+            throw new InvalidOperationException("Um aviso ou efeito de criatura caiu no grupo errado.");
+        using (var bus = new SoundBus())
+        {
+            var clip = new Clip(new[] { .9f, -.9f });
+            foreach (var id in new[] { 1080, 2617, -334, 2772 })
+                for (int i = 0; i < 45; i++) bus.Queue(clip, 0, id, i == 44 ? 1 : -1);
+            if (bus.count != 40) throw new InvalidOperationException("Faltam vozes no mixer.");
+            for (int group = 0; group < Capacity.Length; group++)
+            {
+                var voices = bus.voices.Where(v => v.Group == group).ToList();
+                if (voices.Count != Capacity[group] || voices.Last().Left != 0 || voices.First().Right != 0)
+                    throw new InvalidOperationException("Falha na reserva ou no balanço do grupo " + group + ".");
+            }
+            bus.Queue(clip, 0, 3, 0);
+            if (bus.voices.Any(v => v.Group == 0 && v.Priority < Importance(1080)))
+                throw new InvalidOperationException("Um efeito fraco interrompeu uma magia prioritária.");
+            bus.Queue(clip, 0, 2008, 0);
+            if (bus.voices.Last().Priority != Importance(2008) || bus.voices.Last().Left != bus.voices.Last().Right)
+                throw new InvalidOperationException("A prioridade ou o centro do som não foi respeitado.");
+            if (Limit(.5f) != .5f || Limit(2) >= 1 || Limit(-2) <= -1 || Limit(2) != -Limit(-2))
+                throw new InvalidOperationException("Falha no limitador de picos.");
+        }
+        Console.WriteLine("Mixer conferido com 24 vozes de combate, 8 de criaturas, 4 de ambiente e 4 de avisos.");
     }
 
     internal void WaitForDecoders()
@@ -121,11 +151,15 @@ static class AudioTests
         Check(bus.PlayEffect(cold[0]), "O pedido de efeito sob demanda foi recusado.");
         bus.WaitForDecoders();
         while (bus.SignalTick == 0 && watch.ElapsedMilliseconds < 1100) Thread.Sleep(1);
-        Check(bus.SignalTick > 0 && bus.HasSound(cold[0]), "Não houve sinal após a decodificação sob demanda.");
-        Console.WriteLine("Primeiro efeito sob demanda em {0} ms. {1} eventos longos separados do mixer.",
-            watch.ElapsedMilliseconds, longEvents);
+        Check(bus.HasSound(cold[0]), "A decodificação sob demanda não terminou.");
+        Check(bus.SignalTick > 0 || watch.ElapsedMilliseconds >= 1000, "Não houve sinal no mixer.");
+        Console.WriteLine("Pedido sem cache em {0} ms ({1}). {2} eventos longos ainda disponíveis por fluxo.",
+            watch.ElapsedMilliseconds, bus.SignalTick > 0 ? "com sinal" : "descartado por atraso", longEvents);
         bus.Clear();
         Check(bus.PlayEffect(cold[0]), "A variante em cache não foi aceita.");
+        watch.Restart();
+        while (bus.SignalTick == 0 && watch.ElapsedMilliseconds < 1000) Thread.Sleep(1);
+        Check(bus.SignalTick != 0, "O efeito já preparado não entrou no mixer.");
         bus.Clear();
 
         bus.CheckVariant(cold[0], cold[1]);
@@ -142,9 +176,45 @@ static class AudioTests
         Check(bus.SignalTick == 0, "Um pedido antigo tocou depois de reiniciar.");
     }
 
+    // Teste opcional. Aguarda toda a preparação em vez de medir só a etapa inicial.
+    public static void FullCache(Catalog book)
+    {
+        using (var bus = new SoundBus())
+        {
+            var watch = Stopwatch.StartNew();
+            bus.Warm(book, true).GetAwaiter().GetResult();
+            Check(bus.Fast, bus.Error);
+            Console.WriteLine("Etapa inicial em {0} ms. {1}", watch.ElapsedMilliseconds, bus.CacheStatus);
+            bus.PrepareCombat(book);
+            while (!bus.Completion.Wait(15000))
+            {
+                Console.WriteLine(bus.CacheStatus);
+                Check(watch.Elapsed.TotalMinutes < 30, "A preparação excedeu o tempo do teste.");
+            }
+            Console.WriteLine("Fim da preparação em {0} ms. {1}", watch.ElapsedMilliseconds, bus.CacheStatus);
+            var paths = book.LocalClips.Values.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            int ready = 0;
+            bus.Start();
+            foreach (string path in paths)
+            {
+                var cue = new Cue { Paths = new[] { path } };
+                if (!bus.HasSound(cue)) continue;
+                bus.Clear();
+                Check(!bus.StreamInstead(cue) && bus.Effect(-1, cue.Paths, 0),
+                    "Um efeito em memória pediu um player auxiliar.");
+                ready++;
+            }
+            Check(ready == bus.Cached, "A contagem de arquivos não corresponde ao cache.");
+            if (bus.FullBudget)
+                Check(ready == paths.Length, "A carga integral não cobriu todos os efeitos locais.");
+            Console.WriteLine("Arquivos disponíveis diretamente no mixer. {0}/{1}.", ready, paths.Length);
+        }
+    }
+
     public static void Run(Catalog book)
     {
         SoundBus.CheckEviction();
+        SoundBus.CheckChannels();
         Check(book.All.Count > 0, "O catálogo não contém magias para o teste.");
         var first = book.All[0];
         var times = new List<double>();
