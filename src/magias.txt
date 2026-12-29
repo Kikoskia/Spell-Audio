@@ -1,0 +1,107 @@
+1001|exura|1
+1002|exura gran|1
+1003|exura vita|1
+1006|utani hur|2
+1009|utevo res|2
+1010|utevo lux|2
+1011|utevo gran lux|2
+1013|exevo vis hur|8
+1019|exevo flam hur|4
+1020|exiva|2
+1022|exevo vis lux|4
+1023|exevo gran vis lux|6
+1024|exevo gran mas flam|40
+1029|exana pox|6
+1036|exura gran san|1
+1038|utevo res ina|2
+1039|utani gran hur|2
+1042|exevo pan|2
+1043|exevo gran frigo hur|4
+1044|utamo vita|14
+1045|utana vid|2
+1049|exevo con flam|2
+1051|exevo con|2
+1056|exevo gran mas tera|40
+1057|exori gran con|8
+1059|exori min|6
+1061|exori ico|6
+1062|exori gran ico|30
+1075|utevo vis lux|2
+1076|exani tera|2
+1080|exori|4
+1081|exani hur|2
+1082|exura gran mas res|2
+1084|exura sio|1
+1087|exori mort|2
+1088|exori vis|2
+1089|exori flam|2
+1090|exana ina|2
+1092|exevo gran mort|1800
+1093|exeta res|2
+1105|exori gran|6
+1106|exori mas|8
+1107|exori hur|6
+1110|exeta con|2
+1111|exori con|2
+1112|exori frigo|2
+1113|exori tera|2
+1118|exevo gran mas frigo|40
+1119|exevo gran mas vis|40
+1120|exevo tera hur|4
+1121|exevo frigo hur|4
+1122|exori san|2
+1123|exura ico|2
+1124|exevo mas san|4
+1125|exura san|1
+1126|utito mas sio|2
+1127|utamo mas sio|2
+1128|utura mas sio|2
+1129|utori mas sio|2
+1131|utani tempo hur|2
+1132|utamo tempo|2
+1133|utito tempo|2
+1134|utamo tempo san|10
+1138|utori flam|30
+1139|utori mort|40
+1140|utori vis|30
+1141|utori kor|30
+1142|utori pox|40
+1143|utori san|40
+1144|exana kor|6
+1145|exana flam|6
+1146|exana vis|6
+1147|exana mort|6
+1148|exori moe ico|2
+1149|exori amp vis|8
+1150|exori gran flam|8
+1151|exori gran vis|8
+1152|exori gran frigo|8
+1153|exori gran tera|8
+1154|exori max flam|30
+1155|exori max vis|30
+1156|exori max frigo|30
+1157|exori max tera|30
+1158|exura gran ico|120
+1159|utura|60
+1160|utura gran|60
+1166|exura dis|1
+1167|exevo dis flam hur|4
+1169|exori min flam|2
+1172|exori infir tera|2
+1173|exevo infir frigo hur|4
+1174|exura infir|1
+1175|exura infir ico|2
+1176|exevo infir con|2
+1177|exori infir vis|2
+1178|exevo infir flam hur|4
+1194|utevo gran res eq|1800
+1195|utevo gran res sac|1800
+1196|utevo gran res ven|1800
+1197|utevo gran res dru|1800
+1237|exeta amp res|2
+1238|exana amp res|16
+1239|exura med ico|2
+1240|exevo gran flam hur|4
+1241|exura max vita|6
+1242|exura gran sio|60
+1245|exana vita|2
