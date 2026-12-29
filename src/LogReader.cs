@@ -5,9 +5,7 @@ using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using Windows.Globalization;
-using Windows.Graphics.Imaging;
 using Windows.Media.Ocr;
-using Windows.Storage.Streams;
 
 // O monitor agenda no máximo uma leitura por vez. Esta instância de OCR é
 // independente da usada para as palavras de magia.
@@ -69,60 +67,22 @@ sealed class LogReader
         if (mask == null || mask.Length != width * height)
             throw new ArgumentException("A máscara do registro não corresponde ao recorte.");
         var lines = new List<string>();
-        int left = width, right = -1, top = height, bottom = -1;
-        for (int y = 0, i = 0; y < height; y++)
+        using (var image = Sight.Prepare(mask, width, height, 16))
         {
-            for (int x = 0; x < width; x++, i++)
-            {
-                if (mask[i] == 0) continue;
-                if (x < left) left = x;
-                if (x > right) right = x;
-                if (y < top) top = y;
-                bottom = y;
-            }
-        }
-        if (right - left < 16 || bottom - top < 4) return lines;
-        if (engine == null)
-        {
-            engine = OcrEngine.TryCreateFromLanguage(new Language("en-US"))
-                  ?? OcrEngine.TryCreateFromUserProfileLanguages();
+            if (image == null) return lines;
             if (engine == null)
-                throw new InvalidOperationException("Instale o recurso de OCR do inglês (EUA) no Windows.");
-        }
-
-        const int margin = 16;
-        int limit = (int)OcrEngine.MaxImageDimension - 2 * margin;
-        int scale = Math.Min(3, limit / Math.Max(right - left + 1, bottom - top + 1));
-        if (scale < 1) throw new ArgumentException("O recorte excede a capacidade do OCR do Windows.");
-        int w = (right - left + 1) * scale + 2 * margin;
-        int h = (bottom - top + 1) * scale + 2 * margin;
-        byte[] gray = new byte[w * h];
-        for (int i = 0; i < gray.Length; i++) gray[i] = 255;
-        for (int y = top; y <= bottom; y++)
-        {
-            int row = (margin + (y - top) * scale) * w;
-            for (int x = left; x <= right; x++)
             {
-                if (mask[y * width + x] == 0) continue;
-                int at = row + margin + (x - left) * scale;
-                for (int dx = 0; dx < scale; dx++) gray[at + dx] = 0;
+                engine = OcrEngine.TryCreateFromLanguage(new Language("en-US"))
+                      ?? OcrEngine.TryCreateFromUserProfileLanguages();
+                if (engine == null)
+                    throw new InvalidOperationException("Instale o recurso de OCR do inglês (EUA) no Windows.");
             }
-            for (int dy = 1; dy < scale; dy++) System.Buffer.BlockCopy(gray, row, gray, row + dy * w, w);
-        }
-
-        using (var writer = new DataWriter())
-        {
-            writer.WriteBytes(gray);
-            using (var image = SoftwareBitmap.CreateCopyFromBuffer(writer.DetachBuffer(),
-                       BitmapPixelFormat.Gray8, w, h, BitmapAlphaMode.Ignore))
+            var result = await Sight.WaitFor(engine.RecognizeAsync(image)).ConfigureAwait(false);
+            // O horário faz parte da linha e ajuda a distinguir mensagens repetidas.
+            foreach (var line in result.Lines)
             {
-                var result = await Sight.WaitFor(engine.RecognizeAsync(image)).ConfigureAwait(false);
-                // O horário faz parte da linha e ajuda a distinguir mensagens repetidas.
-                foreach (var line in result.Lines)
-                {
-                    string text = line.Text.Trim();
-                    if (text.Length > 0) lines.Add(text);
-                }
+                string text = line.Text.Trim();
+                if (text.Length > 0) lines.Add(text);
             }
         }
         return lines;

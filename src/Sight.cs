@@ -196,12 +196,12 @@ static class Sight
         }
     }
 
-    static readonly Regex CastLabel = new Regex(@"\bcasts\s*:", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    static readonly Regex CastLabel = new Regex(@"\bcasts\s*:\s*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
-    public static async Task<List<string>> OcrOnly(byte[] mask, int w, int h)
+    // A imagem nativa recebe uma cópia. Os buffers de ampliação deixam de ser
+    // necessários antes de esperar o OCR, inclusive na leitura do Server Log.
+    internal static SoftwareBitmap Prepare(byte[] mask, int w, int h, int pad)
     {
-        Setup();
-        var lines = new List<string>();
         // Afastar o texto das bordas ajuda o OCR. Recortar antes de ampliar
         // reduz o custo de converter a máscara para o formato do Windows.
         int left = w, right = -1, top = h, bottom = -1;
@@ -216,9 +216,8 @@ static class Sight
                 bottom = y;
             }
         }
-        if (right < left) return lines;
+        if (right - left < 16 || bottom - top < 4) return null;
 
-        const int pad = 14;
         int limit = (int)OcrEngine.MaxImageDimension - 2 * pad;
         int zoom = Math.Min(3, limit / Math.Max(right - left + 1, bottom - top + 1));
         if (zoom < 1) throw new ArgumentException("Área grande demais para o OCR do Windows.");
@@ -228,33 +227,48 @@ static class Sight
         for (int i = 0; i < scaled.Length; i++) scaled[i] = 255;
         for (int y = top; y <= bottom; y++)
         {
-            int row = (pad + zoom * (y - top)) * width + pad;
+            int row = (pad + zoom * (y - top)) * width;
             for (int x = left; x <= right; x++)
             {
                 if (mask[y * w + x] == 0) continue;
-                int at = row + zoom * (x - left);
-                for (int dy = 0; dy < zoom; dy++)
-                    for (int dx = 0; dx < zoom; dx++) scaled[at + dy * width + dx] = 0;
+                int at = row + pad + zoom * (x - left);
+                for (int dx = 0; dx < zoom; dx++) scaled[at + dx] = 0;
             }
+            for (int dy = 1; dy < zoom; dy++) System.Buffer.BlockCopy(scaled, row, scaled, row + dy * width, width);
         }
 
         using (var writer = new DataWriter())
         {
             writer.WriteBytes(scaled);
-            using (var image = SoftwareBitmap.CreateCopyFromBuffer(writer.DetachBuffer(),
-                       BitmapPixelFormat.Gray8, width, height, BitmapAlphaMode.Ignore))
+            return SoftwareBitmap.CreateCopyFromBuffer(writer.DetachBuffer(),
+                BitmapPixelFormat.Gray8, width, height, BitmapAlphaMode.Ignore);
+        }
+    }
+
+    internal static bool AcceptLine(string text, string previous)
+    {
+        // Um prefixo isolado pode ser parte de uma frase encoberta. Uma
+        // indicação de conjuração em outra parte da tela não confirma esta linha.
+        string word = text.Trim().TrimEnd('.', '!', ':', ';', ',', ' ').ToLowerInvariant();
+        if (word == "exori" || word == "ex0ri" || word == "exura" || word == "exevo" || word == "utura")
+            return previous != null && CastLabel.IsMatch(previous);
+        return word.Length > 0;
+    }
+
+    public static async Task<List<string>> OcrOnly(byte[] mask, int w, int h)
+    {
+        var lines = new List<string>();
+        using (var image = Prepare(mask, w, h, 14))
+        {
+            if (image == null) return lines;
+            Setup();
+            var result = await WaitFor(engine.RecognizeAsync(image)).ConfigureAwait(false);
+            string previous = null;
+            foreach (var line in result.Lines)
             {
-                var result = await WaitFor(engine.RecognizeAsync(image)).ConfigureAwait(false);
-                bool hasLabel = CastLabel.IsMatch(result.Text);
-                foreach (var line in result.Lines)
-                {
-                    // Um prefixo isolado pode ser parte de uma frase encoberta.
-                    var text = line.Text;
-                    string word = text.Trim().TrimEnd('.', '!', ':').ToLowerInvariant();
-                    if (!hasLabel && (word == "exori" || word == "exura" || word == "exevo" || word == "utura"))
-                        continue;
-                    lines.Add(text);
-                }
+                string text = line.Text;
+                if (AcceptLine(text, previous)) lines.Add(text);
+                previous = text;
             }
         }
         return lines;

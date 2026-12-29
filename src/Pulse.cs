@@ -55,15 +55,19 @@ sealed class Pulse : IDisposable
         finally { Interlocked.Exchange(ref posted, 0); }
     }
 
+    sealed class NativeTimer : WaitHandle
+    {
+        public NativeTimer(IntPtr handle) { SafeWaitHandle = new SafeWaitHandle(handle, true); }
+    }
+
     void Loop()
     {
-        using (var timer = new AutoResetEvent(false))
+        const uint highResolution = 2, modifyAndWait = 0x00100002;
+        var handle = CreateTimer(IntPtr.Zero, IntPtr.Zero, highResolution, modifyAndWait);
+        using (var timer = handle == IntPtr.Zero ? null : new NativeTimer(handle))
         {
-            const uint highResolution = 2, modifyAndWait = 0x00100002;
-            var handle = CreateTimer(IntPtr.Zero, IntPtr.Zero, highResolution, modifyAndWait);
-            bool precise = handle != IntPtr.Zero;
-            if (precise) timer.SafeWaitHandle = new SafeWaitHandle(handle, true);
-            var waits = new WaitHandle[] { change, timer };
+            bool precise = timer != null;
+            var waits = precise ? new WaitHandle[] { change, timer } : null;
             while (!closed)
             {
                 int ms = interval;

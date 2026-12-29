@@ -167,7 +167,9 @@ static class Replay
                 if (count < 45 || found.Count != 1 || found[0].Id != cues[index].Id)
                     throw new InvalidOperationException("A magia reconhecida mudou durante o teste.");
                 long recognized = Stopwatch.GetTimestamp();
-                if (!audio.Play(found[0], processed % found[0].Paths.Length))
+                // Mesmo caminho usado pelo monitor logo ao iniciar. O teste de
+                // áudio separado percorre todas as variantes após a pré-carga.
+                if (!audio.Play(found[0]))
                     throw new InvalidOperationException("O mixer recusou o efeito. " + audio.Error);
                 long sent = Stopwatch.GetTimestamp();
                 long signal;

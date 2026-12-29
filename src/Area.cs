@@ -15,13 +15,17 @@ sealed class AreaPicker : Form
     public Rectangle Area { get; private set; }
     public Rectangle LogArea { get; private set; }
     bool second;
+    readonly bool allowLog;
+    readonly Rectangle game;
 
-    public AreaPicker()
+    public AreaPicker(Rectangle game, bool allowLog)
     {
+        this.allowLog = allowLog;
+        this.game = game;
         AutoScaleMode = AutoScaleMode.None;
         FormBorderStyle = FormBorderStyle.None;
         StartPosition = FormStartPosition.Manual;
-        Bounds = SystemInformation.VirtualScreen;
+        Bounds = game;
         TopMost = true;
         ShowInTaskbar = false;
         Opacity = .49;
@@ -32,9 +36,30 @@ sealed class AreaPicker : Form
         KeyDown += (s, e) =>
         {
             if (e.KeyCode == Keys.Escape) DialogResult = DialogResult.Cancel;
-            if (e.KeyCode == Keys.Enter && second && !dragging) DialogResult = DialogResult.OK;
+            if (e.KeyCode == Keys.Enter && !dragging)
+            {
+                e.SuppressKeyPress = true;
+                if (!enterHeld) Advance(Rectangle.Empty);
+                enterHeld = true;
+            }
         };
+        KeyUp += (s, e) => { if (e.KeyCode == Keys.Enter) enterHeld = false; };
         Deactivate += (s, e) => { if (Visible && DialogResult == DialogResult.None) DialogResult = DialogResult.Cancel; };
+    }
+
+    bool enterHeld;
+
+    internal void Advance(Rectangle selection)
+    {
+        if (second) LogArea = selection;
+        else Area = selection;
+        if (second || !allowLog) DialogResult = DialogResult.OK;
+        else
+        {
+            second = true;
+            box = Rectangle.Empty;
+            Invalidate();
+        }
     }
 
     protected override void OnMouseDown(MouseEventArgs e)
@@ -57,34 +82,30 @@ sealed class AreaPicker : Form
         if (!dragging || e.Button != MouseButtons.Left) return;
         OnMouseMove(e);
         dragging = Capture = false;
-        if (ValidBox())
-        {
-            if (second)
-            {
-                LogArea = RectangleToScreen(box);
-                DialogResult = DialogResult.OK;
-                return;
-            }
-            Area = RectangleToScreen(box);
-            second = true;
-        }
+        if (ValidBox()) Advance(RectangleToScreen(box));
         box = Rectangle.Empty;
         Invalidate();
     }
 
-    bool ValidBox() { return second ? Target.AcceptsLog(box.Size) : Target.Accepts(box.Size); }
+    bool ValidBox()
+    {
+        return (second ? Target.AcceptsLog(box.Size) : Target.Accepts(box.Size)) &&
+            game.Contains(RectangleToScreen(box));
+    }
 
     protected override void OnPaint(PaintEventArgs e)
     {
-        string text = second
-            ? "2 de 2   •   Marque as últimas linhas do Server Log (200–1200 × 24–180 px).   Enter para pular.   Esc cancela."
-            : "1 de 2   •   Marque as palavras amarelas da magia (85–800 × 30–400 px).    Esc cancela.";
-        foreach (var screen in Screen.AllScreens)
+        string text = (second
+            ? "2 de 2   •   Marque as últimas linhas do Server Log, incluindo o horário (200–1200 × 24–180 px)."
+            : (allowLog ? "1 de 2   •   " : "") + "Marque as palavras amarelas da magia (85–800 × 30–400 px).")
+            + "\nEnter para pular esta área.   Esc cancela.";
+        var label = new Rectangle(10, 32, ClientSize.Width - 20, ClientSize.Height - 32);
+        TextRenderer.DrawText(e.Graphics, text, tip, label, Color.White,
+            TextFormatFlags.HorizontalCenter | TextFormatFlags.WordBreak);
+        if (!Area.IsEmpty)
         {
-            var area = RectangleToClient(screen.WorkingArea);
-            var label = new Rectangle(area.X + 10, area.Y + 32, area.Width - 20, 80);
-            TextRenderer.DrawText(e.Graphics, text, tip, label, Color.White,
-                TextFormatFlags.HorizontalCenter | TextFormatFlags.WordBreak);
+            using (var pen = new Pen(Color.Aquamarine, 2))
+                e.Graphics.DrawRectangle(pen, RectangleToClient(Area));
         }
         if (!dragging) return;
         var color = ValidBox() ? Color.Aquamarine : Color.Orange;
@@ -121,16 +142,20 @@ sealed class Target
     readonly uint pid;
     readonly Bounds initial;
     readonly Point[] checks;
+    readonly Point[] topChecks = new Point[9];
     readonly StringBuilder title = new StringBuilder(256);
     readonly string initialTitle;
-    public readonly Rectangle Area, LogArea, TopStrip;
+    public readonly Rectangle Area, LogArea, TopStrip, Client;
 
     public static bool Accepts(Size size)
     {
         return size.Width >= 85 && size.Width <= 800 && size.Height >= 30 && size.Height <= 400;
     }
 
-    public static IntPtr Foreground() { return GetForegroundWindow(); }
+    public static Target Foreground()
+    {
+        return new Target(GetForegroundWindow(), Rectangle.Empty, Rectangle.Empty);
+    }
 
     public static bool AcceptsLog(Size size)
     {
@@ -147,9 +172,17 @@ sealed class Target
             !suffix.Contains("connecting") && !suffix.Contains("seleção de personagem");
     }
 
-    public Target(IntPtr selected, Rectangle area, Rectangle log)
+    public Target WithAreas(Rectangle area, Rectangle log)
     {
-        if (!Accepts(area.Size) || (!log.IsEmpty && !AcceptsLog(log.Size)))
+        var target = new Target(window, area, log);
+        if (pid != target.pid || Client != target.Client || initialTitle != target.initialTitle)
+            throw new ArgumentException("A janela mudou durante a seleção. Inicie novamente.");
+        return target;
+    }
+
+    Target(IntPtr selected, Rectangle area, Rectangle log)
+    {
+        if ((!area.IsEmpty && !Accepts(area.Size)) || (!log.IsEmpty && !AcceptsLog(log.Size)))
             throw new ArgumentException("Marque novamente as áreas de leitura.");
         window = selected;
         Area = area;
@@ -162,23 +195,24 @@ sealed class Target
             pid == OwnId() || !InGame(initialTitle) || !GetWindowRect(window, out initial) ||
             !GetClientRect(window, out client) || !ClientToScreen(window, ref origin))
             throw new ArgumentException("Entre com o personagem e deixe o cliente do RubinOT em primeiro plano.");
-        var bounds = new Rectangle(origin, new Size(client.Right, client.Bottom));
+        Client = new Rectangle(origin, new Size(client.Right, client.Bottom));
         TopStrip = new Rectangle(origin.X, origin.Y, client.Right, 48);
-        var monitor = Screen.FromRectangle(area).Bounds;
-        if (client.Right < 320 || client.Right > 8192 || !bounds.Contains(area) ||
-            !monitor.Contains(area) || !monitor.Contains(TopStrip) ||
-            (!log.IsEmpty && (!bounds.Contains(log) || !monitor.Contains(log))))
+        var monitor = Screen.FromRectangle(Client).Bounds;
+        if (client.Right < 320 || client.Right > 8192 || client.Bottom < 120 ||
+            !monitor.Contains(Client) || (!area.IsEmpty && !Client.Contains(area)) ||
+            (!log.IsEmpty && !Client.Contains(log)))
             throw new ArgumentException("Deixe o jogo em um monitor e marque as áreas dentro da janela.");
-        checks = new Point[log.IsEmpty ? 9 : 18];
-        Points(area, 0);
-        if (!log.IsEmpty) Points(log, 9);
+        checks = new Point[(area.IsEmpty ? 0 : 9) + (log.IsEmpty ? 0 : 9)];
+        if (!area.IsEmpty) Points(area, checks, 0);
+        if (!log.IsEmpty) Points(log, checks, area.IsEmpty ? 0 : 9);
+        Points(TopStrip, topChecks, 0);
     }
 
-    void Points(Rectangle area, int i)
+    static void Points(Rectangle area, Point[] points, int i)
     {
         foreach (int x in new[] { 1, area.Width / 2, area.Width - 2 })
             foreach (int y in new[] { 1, area.Height / 2, area.Height - 2 })
-                checks[i++] = new Point(area.X + x, area.Y + y);
+                points[i++] = new Point(area.X + x, area.Y + y);
     }
 
     static int OwnId()
@@ -194,7 +228,7 @@ sealed class Target
             surface.CopyFromScreen(area.Location, Point.Empty, area.Size, CopyPixelOperation.SourceCopy);
     }
 
-    public State Check()
+    public State Check(bool verifyStrip = false)
     {
         uint current;
         if (GetWindowThreadProcessId(window, out current) == 0 || current != pid) return State.Changed;
@@ -205,9 +239,27 @@ sealed class Target
         Bounds now;
         if (!GetWindowRect(window, out now) || now.Left != initial.Left || now.Top != initial.Top ||
             now.Right != initial.Right || now.Bottom != initial.Bottom) return State.Changed;
-        // Amostragem de nove pontos. Uma sobreposição pequena pode passar entre eles.
-        foreach (Point p in checks)
-            if (GetAncestor(WindowFromPoint(p), 2) != window) return State.Hidden;
+        if (verifyStrip)
+        {
+            Point origin = Point.Empty;
+            Bounds client;
+            if (!GetClientRect(window, out client) || !ClientToScreen(window, ref origin) ||
+                origin != Client.Location || client.Right != Client.Width || client.Bottom != Client.Height)
+                return State.Changed;
+            if (Covered(topChecks)) return State.Hidden;
+        }
+        if (Covered(checks)) return State.Hidden;
         return State.Ready;
+    }
+
+    // Uma sobreposição pequena ainda pode passar entre os nove pontos de cada área.
+    bool Covered(Point[] points)
+    {
+        foreach (Point p in points)
+        {
+            IntPtr hit = WindowFromPoint(p);
+            if (hit != window && (hit == IntPtr.Zero || GetAncestor(hit, 2) != window)) return true;
+        }
+        return false;
     }
 }

@@ -42,5 +42,52 @@ static class EventTests
         events.Reset();
         Check(events.Observe(new[] { hit }, 10).Count == 0 && events.Health(.1, 10) == 0,
             "O retorno à janela não deve tocar eventos antigos.");
+        CheckLogHistory();
+        CheckWording();
+    }
+
+    static void CheckLogHistory()
+    {
+        var log = new Events();
+        log.Observe(new[] { "23:59:59 Your attack missed." }, 0);
+        const string shot = "00:00:00 You fire a diamond arrow.";
+        Check(log.Observe(new[] { shot }, 1).SequenceEqual(new[] { 19 }), "Falha na virada do dia.");
+        Check(log.Observe(new[] { shot, shot }, 1.5).SequenceEqual(new[] { 19 }) &&
+            log.Observe(new[] { shot, shot }, 2).Count == 0, "A contagem de linhas idênticas falhou.");
+        Check(log.Observe(new[] { "23:59:58 You fire a bolt.", shot }, 3).Count == 0,
+            "Uma linha antiga foi reproduzida ao rolar o registro.");
+        const string late = "00:00:01 You fire an arrow.";
+        Check(log.Observe(new[] { late }, 4, false).Count == 0 &&
+            log.Observe(new[] { late, "00:00:02 You fire an arrow." }, 4.01).SequenceEqual(new[] { 13 }),
+            "Uma leitura atrasada tocou ou bloqueou um evento novo.");
+
+        log.Reset();
+        log.Observe(new[] { "18:32:05 Your attack missed." }, 0);
+        Check(log.Observe(new[] { "12:32:06 You block the attack." }, 1).Count == 0 &&
+            log.Observe(new[] { "12:32:07 You eat a fish." }, 2).SequenceEqual(new[] { 2803 }),
+            "Um horário incorreto bloqueou os eventos seguintes.");
+        log.Health(.9, 2);
+        Check(log.Health(.8, 3) == 2008 && log.Observe(new[] {
+            "12:32:08 You lose 10 hitpoints due to an attack by a rat.",
+            "12:32:08 A rat loses 25 hitpoints due to your attack."
+        }, 3.05).SequenceEqual(new[] { 2008 }), "Dano causado e dano sofrido foram confundidos.");
+        Check(log.Observe(new[] { "12:32:08 A rat loses 25 hitpoints due to your attacK!" }, 4).Count == 0,
+            "A releitura do mesmo dano gerou um segundo som.");
+    }
+
+    static void CheckWording()
+    {
+        Check(Events.Identify("loot of a giant spider: 2 gold coins") == 2640 &&
+            Events.Identify("loot of a giant rat: nothing") == 2626 &&
+            Events.Identify("using the last sudden death rune") == 1021 &&
+            Events.Identify("you drank a great mana potion") == 2787 &&
+            Events.Identify("you lose 1,234 hitpoints due to burning") == 2002,
+            "Falha ao identificar criatura, item ou dano.");
+        foreach (var line in new[] {
+            "you looted none of the dropped items", "you have looted nothing", "you fire a crossbolt",
+            "you attack a rat with your swordfish", "you lose 0 hitpoints", "you open the doorway",
+            "using a potionnaire", "using a fireball runestone", "you lose , hitpoints"
+        })
+            Check(Events.Identify(line) == 0, "Correspondência indevida em " + line);
     }
 }

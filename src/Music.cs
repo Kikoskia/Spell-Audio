@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using Windows.Media.Core;
 using Windows.Media.Playback;
@@ -12,6 +13,7 @@ using Windows.Storage.Streams;
 sealed partial class Music : IDisposable
 {
     readonly object sync = new object();
+    readonly CancellationTokenSource shutdown = new CancellationTokenSource();
     readonly Random random = new Random();
     readonly string[] paths;
     readonly bool muted;
@@ -66,7 +68,7 @@ sealed partial class Music : IDisposable
     // após perder o foco deve ficar em silêncio até o próximo Start.
     void Play()
     {
-        if (closed || !requested || Playing) return;
+        if (closed || !requested || Playing || current.Ended.Task.IsCompleted) return;
         try
         {
             current.Player.IsMuted = muted;
@@ -109,32 +111,26 @@ sealed partial class Music : IDisposable
         string path;
         do { path = NextPath(); } while (failed.Contains(path));
         loading = true;
-        Task.Run(() => Load(path));
+        var cancellation = shutdown.Token;
+        Task.Run(() => Load(path, cancellation));
     }
 
-    async Task Load(string path)
+    async Task Load(string path, CancellationToken cancellation)
     {
         lock (sync) if (closed) return;
         var track = new Track();
         try
         {
-            await track.Read(path).ConfigureAwait(false);
+            // O Windows pode demorar para abrir a fonte. Não segure a trava
+            // da interface enquanto o arquivo é lido ou o player é criado.
+            await track.Read(path, cancellation).ConfigureAwait(false);
+            cancellation.ThrowIfCancellationRequested();
+            track.Prepare(muted);
             lock (sync)
             {
                 loading = false;
                 if (closed) { track.Dispose(); return; }
                 current = track;
-                var player = track.Player = new MediaPlayer();
-                player.AutoPlay = false;
-                player.CommandManager.IsEnabled = false;
-                player.IsMuted = true;
-                player.Volume = muted ? 0 : 0.12;
-                // As notificações nativas nunca esperam pelo bloqueio de controle.
-                player.MediaOpened += track.OnOpened;
-                player.MediaFailed += track.OnFailed;
-                player.MediaEnded += track.OnEnded;
-                track.Source = MediaSource.CreateFromStream(track.Stream, "audio/ogg");
-                player.Source = track.Source;
             }
 
             var ready = await Task.WhenAny(track.Opened.Task, track.Ended.Task, Task.Delay(8000))
@@ -162,6 +158,7 @@ sealed partial class Music : IDisposable
                 {
                     loading = false;
                     track.Dispose();
+                    if (closed) return;
                     failed.Add(path);
                     Next();
                 }
@@ -175,7 +172,12 @@ sealed partial class Music : IDisposable
         current = null;
         Playing = false;
         track.Dispose();
-        if (once) { requested = false; return; }
+        if (once)
+        {
+            requested = false;
+            if (!closed && !success) Error = "Não foi possível tocar o efeito selecionado.";
+            return;
+        }
         if (!success) failed.Add(last);
         Next();
     }
@@ -186,6 +188,8 @@ sealed partial class Music : IDisposable
         {
             if (closed) return;
             closed = true;
+            shutdown.Cancel();
+            shutdown.Dispose();
             requested = Playing = false;
             if (current != null) Finish(current, false);
         }
@@ -206,27 +210,60 @@ sealed partial class Music : IDisposable
         public void OnFailed(MediaPlayer sender, MediaPlayerFailedEventArgs args) { Ended.TrySetResult(false); }
         public void OnEnded(MediaPlayer sender, object args) { Ended.TrySetResult(true); }
 
-        public async Task Read(string path)
+        public async Task Read(string path, CancellationToken cancellation)
         {
-            byte[] bytes;
+            cancellation.ThrowIfCancellationRequested();
             using (var file = File.OpenRead(path))
-            using (var reader = new BinaryReader(file))
             {
-                if (file.Length < 64 || file.Length > 32 * 1024 * 1024)
-                    throw new InvalidDataException("Tamanho de música fora do limite.");
-                bytes = reader.ReadBytes((int)file.Length);
-            }
-            if (bytes.Length < 64 || bytes[0] != 'O' || bytes[1] != 'g' || bytes[2] != 'g' || bytes[3] != 'S')
-                throw new InvalidDataException("Música em formato inválido.");
+                long remaining = file.Length;
+                if (remaining < 64 || remaining > 32 * 1024 * 1024)
+                    throw new InvalidDataException("Tamanho de áudio fora do limite.");
 
-            Stream = new InMemoryRandomAccessStream();
-            using (var writer = new DataWriter(Stream))
-            {
-                writer.WriteBytes(bytes);
-                await Sight.WaitFor(writer.StoreAsync()).ConfigureAwait(false);
-                writer.DetachStream();
+                // Um único bloco reutilizável evita uma segunda cópia da faixa
+                // inteira no heap gerenciado. A faixa continua só na memória.
+                Stream = new InMemoryRandomAccessStream();
+                using (var writer = new DataWriter(Stream))
+                {
+                    var block = new byte[64 * 1024];
+                    bool first = true;
+                    while (remaining > 0)
+                    {
+                        cancellation.ThrowIfCancellationRequested();
+                        if (remaining < block.Length) block = new byte[(int)remaining];
+                        int offset = 0;
+                        while (offset < block.Length)
+                        {
+                            int count = file.Read(block, offset, block.Length - offset);
+                            if (count == 0) throw new EndOfStreamException();
+                            offset += count;
+                        }
+                        if (first && (block[0] != 'O' || block[1] != 'g' || block[2] != 'g' || block[3] != 'S'))
+                            throw new InvalidDataException("Áudio em formato inválido.");
+                        first = false;
+                        writer.WriteBytes(block);
+                        remaining -= block.Length;
+                        if (remaining == 0 || writer.UnstoredBufferLength >= 512 * 1024)
+                            await Sight.WaitFor(writer.StoreAsync()).ConfigureAwait(false);
+                    }
+                    writer.DetachStream();
+                }
+                Stream.Seek(0);
             }
-            Stream.Seek(0);
+        }
+
+        public void Prepare(bool muted)
+        {
+            Player = new MediaPlayer();
+            Player.AutoPlay = false;
+            Player.CommandManager.IsEnabled = false;
+            Player.IsMuted = true;
+            Player.Volume = muted ? 0 : 0.12;
+            // As notificações nativas nunca esperam pelo bloqueio de controle.
+            Player.MediaOpened += OnOpened;
+            Player.MediaFailed += OnFailed;
+            Player.MediaEnded += OnEnded;
+            Source = MediaSource.CreateFromStream(Stream, "audio/ogg");
+            Player.Source = Source;
         }
 
         public void Dispose()

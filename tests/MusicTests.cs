@@ -22,6 +22,11 @@ sealed partial class Music
         }
     }
 
+    internal bool Finished()
+    {
+        lock (sync) return !requested && !Playing && current == null && !loading;
+    }
+
     internal void CheckOrder()
     {
         if (paths.Length == 0) return;
@@ -83,6 +88,28 @@ static class MusicTests
             }
             music.Stop();
             Quiet(music);
+        }
+
+        // Efeitos longos usam o mesmo player, mas a reprodução termina sem reiniciar.
+        using (var effect = new Music(new[] { paths[0] }, true, true))
+        {
+            effect.Start();
+            Wait(effect, 1);
+            effect.CheckTrack(true);
+            var clock = Stopwatch.StartNew();
+            while (!effect.Finished() && clock.ElapsedMilliseconds < 5000) Thread.Sleep(15);
+            if (!effect.Finished() || effect.Error.Length != 0)
+                throw new InvalidOperationException("O efeito longo não terminou corretamente.");
+        }
+
+        // Caminho vazio falha localmente sem abrir arquivos nem iniciar outra faixa.
+        using (var invalid = new Music(new[] { "" }, true))
+        {
+            invalid.Start();
+            var clock = Stopwatch.StartNew();
+            while (invalid.Error.Length == 0 && clock.ElapsedMilliseconds < 2000) Thread.Sleep(10);
+            if (invalid.Error.Length == 0 || invalid.Playing)
+                throw new InvalidOperationException("Uma lista inválida não foi sinalizada.");
         }
 
         var closing = new Music(paths, true);

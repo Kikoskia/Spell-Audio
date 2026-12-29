@@ -19,8 +19,9 @@ sealed class Catalog
 {
     const string Manifest = "catalog-sound.json";
     const string InvalidFormat = "O catálogo de sons do Tibia está incompleto ou tem um formato incompatível.";
-    static readonly Regex DataName = new Regex(@"\Asounds-[a-fA-F0-9]{64}\.dat\z");
-    static readonly Regex AudioName = new Regex(@"\Asound-[a-fA-F0-9]{64}\.ogg\z");
+    const RegexOptions FileOptions = RegexOptions.CultureInvariant | RegexOptions.IgnoreCase;
+    static readonly Regex DataName = new Regex(@"\Asounds-[a-f0-9]{64}\.dat\z", FileOptions);
+    static readonly Regex AudioName = new Regex(@"\Asound-[a-f0-9]{64}\.ogg\z", FileOptions);
 
     public readonly string Folder;
     public readonly string[] Music;
@@ -43,8 +44,15 @@ sealed class Catalog
 
     public Catalog(string path)
     {
-        Folder = ResolveFolder(path);
-        Music = ReadIndex();
+        try
+        {
+            Folder = ResolveFolder(path);
+            Music = ReadIndex();
+        }
+        catch (PathTooLongException ex)
+        {
+            throw new InvalidDataException("O caminho dos sons é longo demais. Use uma instalação mais próxima da raiz da unidade.", ex);
+        }
         using (var stream = typeof(Catalog).Assembly.GetManifestResourceStream("magias.txt"))
         {
             if (stream == null) throw new InvalidDataException("A lista de magias não foi incluída na compilação.");
@@ -103,7 +111,8 @@ sealed class Catalog
         if (!IsLocal(path))
             throw new DirectoryNotFoundException("Escolha uma pasta do Tibia em uma unidade local.");
         string root = Path.GetFullPath(path);
-        foreach (string suffix in new[] { @"packages\Tibia\sounds", @"Tibia\sounds", "sounds", "" })
+        // A preferência salva já aponta para a pasta de sons.
+        foreach (string suffix in new[] { "", @"packages\Tibia\sounds", @"Tibia\sounds", "sounds" })
         {
             string folder = Path.Combine(root, suffix).TrimEnd('\\', '/');
             if (HasManifest(folder)) return folder;
@@ -139,7 +148,8 @@ sealed class Catalog
                     var row = item as IDictionary<string, object>;
                     object type, name;
                     if (row != null && row.TryGetValue("type", out type) && (type as string) == "sounds" &&
-                        row.TryGetValue("file", out name) && name is string && DataName.IsMatch((string)name))
+                        row.TryGetValue("file", out name) && name is string && DataName.IsMatch((string)name) &&
+                        RegularFile(Path.Combine(Folder, (string)name)))
                         return (string)name;
                 }
         }
@@ -152,11 +162,13 @@ sealed class Catalog
     // O ID de uma faixa não é o ID do arquivo. Essa leitura só indexa os caminhos locais.
     string[] ReadIndex()
     {
+        var raw = ReadFile(ReadManifest(), 4000000);
         // Uma única consulta à pasta evita abrir cada arquivo para validar os atributos.
-        var local = new Dictionary<string, string>(StringComparer.Ordinal);
+        var local = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        int examined = 0;
         foreach (var file in new DirectoryInfo(Folder).EnumerateFiles("sound-*.ogg"))
         {
-            if (local.Count >= 16384) throw new InvalidDataException(InvalidFormat);
+            if (++examined > 16384) throw new InvalidDataException(InvalidFormat);
             if ((file.Attributes & FileAttributes.ReparsePoint) == 0 && AudioName.IsMatch(file.Name))
                 local[file.Name] = file.FullName;
         }
@@ -164,7 +176,7 @@ sealed class Catalog
         var events = new Dictionary<int, int[]>();
         var clips = new HashSet<int>();
         var tracks = new SortedDictionary<int, int>();
-        foreach (var record in Fields(ReadFile(ReadManifest(), 4000000)))
+        foreach (var record in Fields(raw))
         {
             if (record.Tag < 1 || record.Tag > 5) continue;
             var fields = Fields(record.Data).ToList();
@@ -176,7 +188,9 @@ sealed class Catalog
                 if (bytes == null) continue;
                 string name = Encoding.ASCII.GetString(bytes);
                 string path;
-                if (local.TryGetValue(name, out path)) files[id] = path;
+                if (!local.TryGetValue(name, out path)) continue;
+                if (files.ContainsKey(id)) throw new InvalidDataException(InvalidFormat);
+                files.Add(id, path);
             }
             else if (record.Tag == 3)
             {
@@ -192,15 +206,19 @@ sealed class Catalog
             else if (record.Tag == 5)
             {
                 int fileId = fields.FirstOrDefault(f => f.Tag == 2).Number;
-                if (fileId > 0) tracks[id] = fileId;
+                if (tracks.ContainsKey(id)) throw new InvalidDataException(InvalidFormat);
+                if (fileId > 0) tracks.Add(id, fileId);
             }
             else
             {
                 var options = fields.FirstOrDefault(f => f.Tag == 5 || f.Tag == 6);
                 if (options.Data != null)
                 {
-                    events[id] = Fields(options.Data).Where(f => f.Tag == 1).Select(f => f.Number).ToArray();
-                    clips.UnionWith(events[id]);
+                    if (events.ContainsKey(id)) throw new InvalidDataException(InvalidFormat);
+                    var variants = VariantIds(options.Data).Where(n => n > 0).Distinct().Take(33).ToArray();
+                    if (variants.Length > 32) throw new InvalidDataException(InvalidFormat);
+                    events.Add(id, variants);
+                    clips.UnionWith(variants);
                 }
             }
         }
@@ -219,10 +237,25 @@ sealed class Catalog
             var paths = pair.Value.Where(LocalClips.ContainsKey).Select(key => LocalClips[key])
                 .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
             if (paths.Length == 0) continue;
-            if (paths.Length > 32) throw new InvalidDataException(InvalidFormat);
             Effects.Add(pair.Key, new Cue { Id = pair.Key, Words = "", Paths = paths });
         }
         return music;
+    }
+
+    // Protobuf permite tanto um campo por ID quanto uma sequência compactada de IDs.
+    static IEnumerable<int> VariantIds(byte[] bytes)
+    {
+        foreach (var option in Fields(bytes))
+        {
+            if (option.Tag != 1) continue;
+            if (option.Data == null)
+            {
+                yield return option.Number;
+                continue;
+            }
+            int pos = 0;
+            while (pos < option.Data.Length) yield return ReadNumber(option.Data, ref pos);
+        }
     }
 
     // Leitor limitado aos tipos de campo usados pelo catálogo Protobuf.
@@ -275,8 +308,8 @@ sealed class Catalog
         }
     }
 
-    static readonly Regex Cast = new Regex(@"^.{1,38}\bcasts\s*:\s*");
-    static readonly Regex EndMarks = new Regex(@"[.!,:;\s]+$");
+    static readonly Regex Cast = new Regex(@"^[\p{L}\p{M}0-9'’ -]{1,38}\bcasts\s*:\s*");
+    static readonly char[] EndMarks = { ' ', '.', '!', ',', ':', ';' };
     static readonly Regex Spaces = new Regex(@"\s+");
     static readonly Regex Lux = new Regex(@"\b[i1]ux\b");
     static readonly Regex Exori = new Regex(@"\bex0ri\b");
@@ -291,8 +324,8 @@ sealed class Catalog
             // O reconhecimento por forma já fornece a frase exata. Só normaliza o resultado do OCR.
             if (!Words.TryGetValue(line, out cue))
             {
-                string text = Cast.Replace(line.ToLowerInvariant(), "");
-                text = Spaces.Replace(EndMarks.Replace(text, "").Trim(), " ");
+                string text = Cast.Replace(line.Trim().ToLowerInvariant(), "");
+                text = Spaces.Replace(text, " ").TrimEnd(EndMarks);
                 text = Lux.Replace(Exori.Replace(text, "exori"), "lux");
                 if (!Words.TryGetValue(text, out cue)) continue;
             }

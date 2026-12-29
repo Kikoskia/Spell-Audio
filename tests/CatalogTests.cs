@@ -40,8 +40,8 @@ static class CatalogTests
             writer.Write(new byte[] { 18, 7, 8, 242, 7, 42, 2, 8, 1 });
             if (song != null)
             {
-                // Evento de ataque com uma referência cruzada para uma música.
-                writer.Write(new byte[] { 18, 8, 8, 3, 50, 4, 8, 2, 8, 4 });
+                // IDs compactados de um ataque com uma referência cruzada para uma música.
+                writer.Write(new byte[] { 18, 8, 8, 3, 50, 4, 10, 2, 2, 4 });
                 // Duas faixas apontam para o mesmo arquivo. A terceira não está instalada.
                 writer.Write(new byte[] { 42, 6, 8, 7, 16, 4, 24, 3 });
                 writer.Write(new byte[] { 42, 6, 8, 8, 16, 4, 24, 1 });
@@ -61,7 +61,7 @@ static class CatalogTests
     public static void Run()
     {
         // O caminho de TEMP pode ser longo em ambientes isolados do Windows.
-        string root = Path.Combine(Path.GetTempPath(), "SA-" + Guid.NewGuid().ToString("N").Substring(0, 20));
+        string root = Path.Combine(Path.GetTempPath(), "SA áudio " + Guid.NewGuid().ToString("N").Substring(0, 16));
         string packages = Path.Combine(root, "packages");
         string client = Path.Combine(packages, "Tibia");
         string folder = Path.Combine(client, "sounds");
@@ -80,6 +80,8 @@ static class CatalogTests
             MustReject(root, "uma pasta sem catálogo");
             MustReject(@"\\servidor\pasta", "um caminho de rede");
             MustReject(@"..\Tibia", "um caminho relativo");
+            MustReject(root + ":teste", "um fluxo alternativo de dados");
+            MustReject(root + "*", "um caminho com curinga");
             File.WriteAllText(manifest, json);
             MustReject(root, "uma instalação sem o índice");
             WriteIndex(index, first, second);
@@ -87,7 +89,11 @@ static class CatalogTests
 
             // Os arquivos de teste têm zero bytes. Este teste não abre o dispositivo de áudio.
             File.WriteAllBytes(Path.Combine(folder, first), new byte[0]);
-            File.WriteAllBytes(Path.Combine(folder, second), new byte[0]);
+            string localSecond = Path.Combine(folder, second.ToUpperInvariant());
+            File.WriteAllBytes(localSecond, new byte[0]);
+            // Uma atualização pode deixar no manifesto uma entrada antiga, já removida.
+            string previous = json.Replace(new string('a', 64), new string('0', 64));
+            File.WriteAllText(manifest, previous.TrimEnd(']') + "," + json.TrimStart('['), Encoding.UTF8);
             foreach (string path in new[] { root, packages, client, folder, folder + "\\" })
                 Check(new Catalog(path).Folder == folder, "Pasta resolvida incorretamente.");
 
@@ -101,6 +107,10 @@ static class CatalogTests
             });
             Check(cues.Select(c => c.Id).SequenceEqual(new[] { 1080, 1123, 1010 }),
                 "A normalização do OCR mudou a magia ou aceitou uma frase incompleta.");
+            Check(catalog.Match(new[] { "texto: Ana casts: exori", "exori falso", "exori gran" }).Count == 0,
+                "Uma citação ou parte de uma frase disparou uma magia.");
+            Check(catalog.Match(new[] { "  Ágata casts:  Exura\tICO!  " }).Single().Id == 1123,
+                "A leitura ignorou um nome acentuado ou os espaços entre as palavras.");
 
             string song = "sound-" + new string('d', 64) + ".ogg";
             File.WriteAllBytes(Path.Combine(folder, song), new byte[0]);
@@ -109,7 +119,7 @@ static class CatalogTests
             WriteIndex(index, first, second, song);
             catalog = new Catalog(root);
             Check(catalog.All.Count == 3 && catalog.Effects.Count == 4 &&
-                catalog.Effects[3].Paths.SequenceEqual(new[] { Path.Combine(folder, second) }),
+                catalog.Effects[3].Paths.SequenceEqual(new[] { localSecond }),
                 "Os efeitos, as magias e as músicas não foram separados corretamente.");
             Check(catalog.Music.SequenceEqual(new[] { Path.Combine(folder, song) }),
                 "A trilha sonora contém faixas ausentes ou repetidas.");
@@ -126,8 +136,12 @@ static class CatalogTests
             try { rules.Parse(catalog, new[] { "arquivo:4|Music" }); }
             catch (InvalidDataException) { rejected = true; }
             Check(rejected, "O editor de regras aceitou música como efeito.");
+            rejected = false;
+            try { rules.Parse(catalog, new[] { "# comentário", "", "3| training  STARTED!" }); }
+            catch (InvalidDataException error) { rejected = error.Message.Contains("linha 3 "); }
+            Check(rejected, "Faltou o número da linha com a frase duplicada.");
 
-            File.Delete(Path.Combine(folder, second));
+            File.Delete(localSecond);
             Check(new Catalog(root).Words["exori"].Paths.Length == 1, "Uma variação ausente impediu o uso da outra.");
             File.Copy(index, Path.Combine(client, name));
             File.WriteAllText(manifest, json.Replace(name, "..\\\\" + name));
@@ -139,17 +153,21 @@ static class CatalogTests
             }
 
             File.WriteAllText(manifest, json);
+            // Manter a parte válida evita um falso positivo por falta de magias no índice.
+            byte[] valid = File.ReadAllBytes(index);
+            foreach (byte[] corrupt in new[] {
+                new byte[] { 10, 12, 8 }, new byte[] { 10, 255, 255, 255, 255, 15 },
+                new byte[] { 0 }, new byte[] { 13, 8, 1 }, new byte[] { 8, 128 },
+                new byte[] { 18, 7, 8, 4, 50, 3, 10, 1, 128 }, // ID compactado incompleto
+                new byte[] { 42, 4, 8, 7, 16, 1 }             // ID de música conflitante
+            })
+            {
+                File.WriteAllBytes(index, valid.Concat(corrupt).ToArray());
+                MustReject(root, "um índice truncado ou inválido");
+            }
             File.Move(Path.Combine(folder, first), Path.Combine(client, first));
             WriteIndex(index, @"..\" + first, second);
             MustReject(root, "um áudio fora da pasta de sons");
-            foreach (byte[] invalid in new[] {
-                new byte[] { 10, 12, 8 }, new byte[] { 10, 255, 255, 255, 255, 15 },
-                new byte[] { 0 }, new byte[] { 13, 8, 1 }, new byte[] { 8, 128 }
-            })
-            {
-                File.WriteAllBytes(index, invalid);
-                MustReject(root, "um índice truncado ou inválido");
-            }
         }
         finally
         {

@@ -11,7 +11,7 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Spell Audio")]
 [assembly: AssemblyProduct("Spell Audio")]
 [assembly: AssemblyDescription("Música e efeitos sonoros locais para o RubinOT")]
-[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyVersion("1.2.0.0")]
 
 static class App
 {
@@ -50,7 +50,9 @@ static class Preferences
         try
         {
             var file = new FileInfo(FileName);
-            if (file.Exists && file.Length <= 4096)
+            if (file.Directory != null && file.Directory.Exists &&
+                (file.Directory.Attributes & FileAttributes.ReparsePoint) == 0 &&
+                file.Exists && file.Length <= 4096 && (file.Attributes & FileAttributes.ReparsePoint) == 0)
                 return File.ReadAllText(file.FullName, Encoding.UTF8).Trim();
         }
         catch (Exception) { } // A detecção automática continua disponível.
@@ -59,13 +61,32 @@ static class Preferences
 
     public static bool Save(string path)
     {
+        string temp = null;
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(FileName));
-            File.WriteAllText(FileName, path, Encoding.UTF8);
+            string folder = Path.GetDirectoryName(FileName);
+            if ((Directory.CreateDirectory(folder).Attributes & FileAttributes.ReparsePoint) != 0)
+                return false;
+            string candidate = Path.Combine(folder, Path.GetRandomFileName());
+            using (var stream = new FileStream(candidate, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                temp = candidate;
+                using (var writer = new StreamWriter(stream, Encoding.UTF8)) writer.Write(path);
+            }
+            if (File.Exists(FileName))
+            {
+                if ((File.GetAttributes(FileName) & FileAttributes.ReparsePoint) != 0) return false;
+                File.Replace(temp, FileName, null);
+            }
+            else File.Move(temp, FileName);
+            temp = null;
             return true;
         }
         catch (Exception) { return false; }
+        finally
+        {
+            if (temp != null) try { File.Delete(temp); } catch (Exception) { }
+        }
     }
 }
 
@@ -217,12 +238,15 @@ sealed partial class MainWindow : Form
     {
         if (monitor != null || selecting || preparing || audio == null || closing) return;
         if (!audio.Fast) { Fail(audio.Error); return; }
-        const string consent =
+        string consent =
             "Use o Spell Audio no RubinOT somente com autorização da equipe.\n\n" +
             "Entre no jogo antes de iniciar. O app confere o título da janela e os 48 pixels do topo para detectar as barras de vida e mana. " +
             "Magias de outros jogadores também podem acionar sons. Não inclua chats ou dados pessoais.\n\n" +
             "Ao confirmar, você terá 3 segundos para trazer o jogo para a frente. " +
-            "Marque as palavras amarelas das magias. Depois marque as últimas linhas do Server Log com o horário ou pressione Enter para pular. Esc cancela.\n\n" +
+            "Marque as palavras amarelas das magias. " +
+            (supportsOcr ? "Depois marque as últimas linhas do Server Log com o horário. " :
+                "Sem OCR do Windows, o Server Log fica desativado. ") +
+            "Use Enter para pular cada área ou Esc para cancelar. Se pular todas, ficam a música e o efeito de perda de vida.\n\n" +
             "Você tem autorização e quer iniciar?";
         if (MessageBox.Show(this, consent, "Iniciar leitura da tela", MessageBoxButtons.YesNo,
             MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
@@ -231,21 +255,22 @@ sealed partial class MainWindow : Form
         SetControls();
         try
         {
-            var events = new Events();
-            events.Load(catalog);
             Hide();
             await Task.Delay(3000);
             if (closing) return;
-            IntPtr window = Target.Foreground();
+            var window = Target.Foreground();
             Rectangle area, log;
-            using (var picker = new AreaPicker())
+            using (var picker = new AreaPicker(window.Client, supportsOcr))
             {
                 if (picker.ShowDialog() != DialogResult.OK) { Ready(); return; }
                 area = picker.Area;
                 log = picker.LogArea;
             }
             if (closing) return;
-            var target = new Target(window, area, log);
+            var target = window.WithAreas(area, log);
+            var events = new Events();
+            if (!log.IsEmpty) await Task.Run(() => events.Load(catalog));
+            if (closing) return;
             monitor = new CastMonitor(target, catalog, audio, events, supportsOcr, Paused, Stop);
             State("Aguardando", "Conferindo as barras de vida e mana", "O áudio fica desligado até o app reconhecer a interface do jogo.", Tone.Working);
         }
@@ -266,8 +291,12 @@ sealed partial class MainWindow : Form
 
     void Paused(bool paused)
     {
-        if (paused)
+        if (paused && monitor != null && !string.IsNullOrEmpty(monitor.Warning))
+            State("Pausado", "Áudio em pausa. Confira a sessão.", monitor.Warning, Tone.Warning);
+        else if (paused)
             State("Pausado", "Áudio em pausa", "Volte ao jogo e deixe as áreas marcadas e as barras superiores de vida e mana visíveis.", Tone.Working);
+        else if (monitor != null && !string.IsNullOrEmpty(monitor.Warning))
+            State("Atenção", "Áudio ativo com limitações", monitor.Warning, Tone.Warning);
         else
             State("Ativo", "Áudio do jogo ativo", "Para encerrar a leitura, a música e os efeitos, clique em Parar.", Tone.Ready);
     }

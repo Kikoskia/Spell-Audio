@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Linq;
 using System.Threading.Tasks;
@@ -60,6 +61,39 @@ static class Tests
         if (!gate.Fresh(one, 0) || gate.Fresh(one, .2) || !gate.Fresh(two, .2) ||
             gate.Fresh(one, .8) || gate.Fresh(one, 1.1) || !gate.Fresh(one, 1.9))
             throw new Exception("O filtro de repetições falhou.");
+        gate.Reset();
+        if (!gate.Fresh(one, 2)) throw new Exception("A pausa manteve o filtro da sessão anterior.");
+        if (CastMonitor.PollInterval(Size.Empty) != 40 || CastMonitor.PollInterval(new Size(400, 150)) != 4 ||
+            CastMonitor.PollInterval(new Size(800, 400)) != 8 || CastMonitor.Timely(.451) ||
+            !CastMonitor.Timely(.45) || CastMonitor.Timely(-.1))
+            throw new Exception("Intervalos de leitura ou de validade incorretos.");
+        var bands = new byte[20 * 12];
+        for (int i = 0; i < bands.Length; i++) bands[i] = 1;
+        if (CastMonitor.MoreLines(bands, 20, 12, 1)) throw new Exception("Uma linha gerou OCR extra.");
+        Array.Clear(bands, 20 * 6, 20);
+        if (!CastMonitor.MoreLines(bands, 20, 12, 1) || CastMonitor.MoreLines(bands, 20, 12, 2))
+            throw new Exception("A seleção de linhas extras falhou.");
+        var fast = new List<Cue> { new Cue { Id = 1105, Words = "exori gran" } };
+        CastMonitor.MergeMatches(fast, new List<Cue> { fast[0], new Cue { Id = 1080, Words = "exori" },
+            new Cue { Id = 1003, Words = "exura vita" } });
+        if (!fast.Select(c => c.Id).SequenceEqual(new[] { 1105, 1003 }))
+            throw new Exception("A leitura conjunta perdeu ou repetiu uma magia.");
+        var bounds = new Rectangle(0, 0, 720, 480);
+        using (var picker = new AreaPicker(bounds, false))
+        {
+            picker.Advance(Rectangle.Empty);
+            if (picker.DialogResult != DialogResult.OK || !picker.LogArea.IsEmpty || !picker.Area.IsEmpty)
+                throw new Exception("O app pediu o log sem OCR.");
+        }
+        using (var picker = new AreaPicker(bounds, true))
+        {
+            picker.Advance(Rectangle.Empty);
+            if (picker.DialogResult != DialogResult.None) throw new Exception("O log foi pulado junto com as magias.");
+            var log = new Rectangle(30, 260, 390, 120);
+            picker.Advance(log);
+            if (picker.DialogResult != DialogResult.OK || picker.LogArea != log || !picker.Area.IsEmpty)
+                throw new Exception("A seleção exclusiva do log falhou.");
+        }
         if (!Target.Accepts(new Size(85, 30)) || !Target.Accepts(new Size(800, 400)) ||
             Target.Accepts(new Size(84, 30)) || Target.Accepts(new Size(800, 401)))
             throw new Exception("A validação das dimensões falhou.");

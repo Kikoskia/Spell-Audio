@@ -7,6 +7,21 @@ using System.Threading;
 // A instrumentação do cache só entra na compilação dos testes.
 sealed partial class SoundBus
 {
+    internal static void CheckEviction()
+    {
+        using (var bus = new SoundBus())
+        {
+            // Simula o cache quase cheio sem alocar 192 MiB.
+            bus.bytes = MaxBytes - 2 * sizeof(float);
+            bus.Remember("fixo", new Clip(new[] { 1f }), true);
+            bus.Remember("antigo", new Clip(new[] { 1f }));
+            bus.Remember("novo", new Clip(new[] { 1f }));
+            if (bus.bytes != MaxBytes || !bus.cache.ContainsKey("fixo") ||
+                !bus.cache.ContainsKey("novo") || bus.cache.ContainsKey("antigo"))
+                throw new InvalidOperationException("A rotação do cache não preservou os efeitos fixos.");
+        }
+    }
+
     internal void WaitForDecoders()
     {
         var clock = Stopwatch.StartNew();
@@ -16,6 +31,36 @@ sealed partial class SoundBus
             Thread.Sleep(10);
         }
         throw new TimeoutException("A fila de efeitos não terminou.");
+    }
+
+    internal void CheckVariant(Cue hot, Cue cold)
+    {
+        lock (sync)
+        {
+            var mixed = new Cue { Paths = new[] { cold.Paths[0], hot.Paths[0] } };
+            var request = new Request { Path = cold.Paths[0] };
+            loading.Add(request.Path, request);
+            for (int i = 0; i < 12; i++)
+            {
+                Clear();
+                if (!PlayEffect(mixed) || count != 1 || voices[0].Source != cache[hot.Paths[0]])
+                    throw new InvalidOperationException("A variante pronta deveria tocar sem esperar a pré-carga.");
+            }
+            if (request.Deadline != 0)
+                throw new InvalidOperationException("A pré-carga dispararia o mesmo efeito duas vezes.");
+
+            Clear();
+            if (!PlayEffect(cold) || loading.Count != 1 || request.Deadline == 0)
+                throw new InvalidOperationException("O pedido não aproveitou a pré-carga.");
+            request.Deadline = Stopwatch.GetTimestamp() - 1;
+            if (!PlayEffect(cold) || request.Deadline <= Stopwatch.GetTimestamp() || loading.Count != 1)
+                throw new InvalidOperationException("Um pedido vencido bloqueou uma nova ocorrência.");
+            Clear();
+            if (!PlayEffect(cold) || loading.Count != 1 || request.Generation != generation)
+                throw new InvalidOperationException("A sessão nova não conseguiu reutilizar a decodificação.");
+            Clear();
+            loading.Remove(request.Path);
+        }
     }
 
     internal void CheckLimits(Cue[] cues)
@@ -83,6 +128,7 @@ static class AudioTests
         Check(bus.PlayEffect(cold[0]), "A variante em cache não foi aceita.");
         bus.Clear();
 
+        bus.CheckVariant(cold[0], cold[1]);
         bus.CheckLimits(cold.Skip(1).ToArray());
         bus.WaitForDecoders();
         Thread.Sleep(60);
@@ -98,6 +144,7 @@ static class AudioTests
 
     public static void Run(Catalog book)
     {
+        SoundBus.CheckEviction();
         Check(book.All.Count > 0, "O catálogo não contém magias para o teste.");
         var first = book.All[0];
         var times = new List<double>();
@@ -110,6 +157,11 @@ static class AudioTests
             Check(bus.Fast && bus.Period > 0, "Falha na preparação do áudio. " + bus.Error);
             Check(bus.Cached == bus.Total, "O Windows não conseguiu decodificar todos os efeitos.");
             Check(!bus.Play(first), "O áudio iniciou antes de clicar em Iniciar.");
+            Check(book.All.All(bus.HasSound), "A preparação inicial não cobriu todas as magias.");
+            int prepared = bus.Cached;
+            bus.PrepareVariants().GetAwaiter().GetResult();
+            Console.WriteLine("Magias prontas ao iniciar. {0} arquivos na primeira etapa e {1} com as variações.",
+                prepared, bus.Cached);
 
             bus.Start();
             foreach (var cue in book.All)
@@ -135,6 +187,12 @@ static class AudioTests
             bus.Start();
             Measure(bus, first, 0);
             OnDemand(bus, book);
+            bus.PrepareCombat(book);
+            bus.PrepareCombat(book);
+            bus.Dispose();
+            bus.WaitForDecoders();
+            Check(!bus.Fast && bus.Cached == 0 && !bus.PlayEffect(first),
+                "A pré-carga gravou efeitos depois do fechamento.");
         }
 
         // Fechar a janela enquanto ainda há efeitos em preparação deve liberar o cache.

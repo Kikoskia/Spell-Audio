@@ -9,8 +9,32 @@ static class VisionTests
         CheckFilter();
         CheckScale(1);
         CheckScale(2);
+        CheckLog();
+        if (Sight.AcceptLine("Ex0ri!", null) || Sight.AcceptLine("exura", "Fulano casts: utani hur") ||
+            !Sight.AcceptLine("Exori", "Fulano casts:") || !Sight.AcceptLine("exori gran", null))
+            throw new Exception("A validação de prefixos isolados do OCR falhou.");
         if (Sight.FindShapes(new byte[1], 1, 1).Count != 0)
             throw new Exception("A máscara mínima gerou uma correspondência.");
+    }
+
+    static void CheckLog()
+    {
+        var reader = new LogReader();
+        using (var image = new Bitmap(200, 24))
+        {
+            image.SetPixel(1, 0, Color.Red);
+            image.SetPixel(2, 0, Color.Lime);
+            image.SetPixel(3, 0, Color.Blue);
+            image.SetPixel(4, 0, Color.White);
+            image.SetPixel(5, 0, Color.FromArgb(70, 70, 70));
+            var mask = reader.Mask(image);
+            if (Array.FindAll(mask, b => b != 0).Length != 4 ||
+                reader.Read(mask, 200, 24).GetAwaiter().GetResult().Count != 0)
+                throw new Exception("O leitor do registro confundiu cores ou tentou ler ruído.");
+            reader.Clear();
+            if (ReferenceEquals(mask, reader.Mask(image)))
+                throw new Exception("A sessão anterior deixou uma máscara ativa.");
+        }
     }
 
     static void CheckFilter()
