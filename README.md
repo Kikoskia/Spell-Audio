@@ -6,12 +6,12 @@ O Spell Audio é um aplicativo para Windows que toca músicas e efeitos da sua i
 
 **[Baixar SpellAudio.exe para Windows x64](https://github.com/Kikoskia/Spell-Audio/releases/latest/download/SpellAudio.exe)** · [Versões e código-fonte](https://github.com/Kikoskia/Spell-Audio/releases) · [Revisão técnica](docs/REVISAO.md) · [Modelo de pedido ao suporte](docs/SUPORTE.md)
 
-> [!IMPORTANT]
-> A autorização para usar o aplicativo no RTC depende da equipe do RubinOT. Os testes foram feitos offline. Aguarde a autorização antes de abrir o programa junto com o jogo. A permissão do servidor e os direitos sobre os áudios são questões separadas.
+> [!IMPORTANTE]
+> A autorização para usar o aplicativo no RTC depende da equipe do RubinOT. Os testes foram feitos offline.
 
 ![Janela do Spell Audio 2.0 com uma pasta de exemplo, contagem do catálogo e progresso do carregamento](docs/interface.png)
 
-## Como usar depois da autorização
+## Como usar
 
 1. Baixe **SpellAudio.exe** em *Releases → Assets*. O executável é portátil e não tem assinatura digital. Confira o SHA-256 na página da versão.
 2. Abra o app. Ele procura o Tibia em `%LOCALAPPDATA%\Tibia`. Se precisar, clique em **Escolher pasta** e indique a instalação do Tibia ou a subpasta `sounds`. Não é preciso apontar a pasta do RubinOT.
