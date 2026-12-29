@@ -1,8 +1,8 @@
-# Revisão técnica do Spell Audio 2.0.1
+# Revisão técnica do Spell Audio 2.0.2
 
 O Spell Audio é um aplicativo externo para Windows. Ele consulta informações da janela do RTC, analisa os pixels visíveis na tela e reproduz sons da instalação local do Tibia. O programa não abre o processo do jogo, não lê sua memória, não intercepta tráfego e não envia teclas, cliques ou comandos ao cliente.
 
-Para conferir a implementação da versão publicada, veja o [código da versão 2.0.1](https://github.com/Kikoskia/Spell-Audio/tree/v2.0.1), o [mapa dos arquivos](#auditoria-do-código) e os [testes offline](#testes-offline). A [solicitação ao suporte](SUPORTE.md) inclui uma proposta de integração por uma interface oficial de eventos.
+Para conferir a implementação da versão publicada, veja o [código da versão 2.0.2](https://github.com/Kikoskia/Spell-Audio/tree/v2.0.2), o [mapa dos arquivos](#auditoria-do-código) e os [testes offline](#testes-offline). A [solicitação ao suporte](SUPORTE.md) inclui uma proposta de integração por uma interface oficial de eventos.
 
 ## Quando a leitura começa e termina
 
@@ -39,7 +39,7 @@ A tabela mostra os intervalos de leitura programados para o modo automático. O 
 ## Como os efeitos são escolhidos
 
 - **Magias.** A [lista de magias](../src/magias.txt) associa 107 frases a eventos de som. Se o app identificar uma frase pelo formato das letras, já pode tocar o efeito enquanto o OCR verifica outra linha. A cor e a posição do texto nem sempre permitem distinguir quem lançou a magia.
-- **Combate.** As regras usam mensagens com horário, principalmente em inglês, para identificar dano recebido ou causado, ataques que erraram o alvo, bloqueios, runas, poções e saques. O app compara até 96 combinações recentes de horário, evento e direção do dano, além do número de ocorrências. Mensagens idênticas no mesmo segundo ainda podem se confundir.
+- **Combate.** As regras usam mensagens com horário, principalmente em inglês, para identificar dano recebido ou causado, ataques que erraram o alvo, bloqueios, runas, poções e saques. O app compara até 96 combinações recentes de horário, evento e direção do dano, além do número de ocorrências. Nas mensagens de saque, considera também o nome da criatura. Assim, duas espécies que usam o mesmo som podem ser identificadas no mesmo horário. Mensagens idênticas no mesmo segundo ainda podem se confundir.
 - **Criaturas.** Sem outras pistas, uma queda de vida gera um impacto genérico. O nome do atacante ou uma única criatura na lista de batalha pode sugerir uma mordida ou um golpe de garra. O nome na mensagem de saque ajuda a escolher um som de morte.
 - **Animações.** O app estima o elemento e a posição estéreo de efeitos de fogo, gelo ou energia. Quando a imagem e o texto apontam para o mesmo impacto em menos de 320 ms, ele suprime a repetição. Animações sobrepostas e movimento da câmera podem prejudicar a identificação.
 - **Bestiário e conquistas.** O app associa algumas mensagens em português e inglês aos efeitos 2771 e 2772. O aviso opcional de primeiro saque usa o histórico local. O app não consulta o progresso do personagem no servidor.
@@ -64,24 +64,26 @@ Na máquina de teste, os 831 efeitos carregados ocuparam cerca de 661 MiB em PCM
 
 ### Primeira carga e reabertura
 
-Cada tarefa de preparação reutiliza seu próprio `AudioGraph` do Windows. O app usa os mesmos bytes do Ogg para calcular a chave do cache e, quando necessário, decodificar o efeito. Usa `MediaSource` com um fluxo em memória e recria os nós de entrada e saída para cada efeito. Se o Windows não conseguir abrir a origem dessa forma, o app tenta a alternativa com `StorageFile`.
+Cada tarefa de preparação reutiliza seu próprio `AudioGraph` do Windows e um buffer de até 2 MiB para ler e gravar entradas do cache. Para arquivos maiores, o app aloca um buffer temporário. A inspeção dos arquivos começa enquanto o Windows prepara a saída de áudio. O app usa os mesmos bytes do Ogg para calcular a chave do cache e, quando necessário, decodificar o efeito. Usa `MediaSource` com um fluxo em memória e recria os nós de entrada e saída para cada efeito. Se o Windows não conseguir abrir a origem dessa forma, o app tenta a alternativa com `StorageFile`.
 
 O grafo usado na conversão não está ligado a uma saída física e pode avançar mais rápido que o decodificador. Para detectar falhas, o app procura blocos de 1 ms em que todas as amostras são zero. Se encontrar algum, repete a conversão com pausas maiores. Aceita o áudio se os blocos desaparecerem ou se ocorrerem nas mesmas posições em duas leituras seguidas. Assim, preserva pausas intencionais. Se não obtiver um resultado consistente em quatro tentativas, descarta a conversão. Essa verificação ocorre fora do mixer.
 
-No teste offline, o programa foi executado duas vezes no mesmo computador, com a saída de áudio silenciada. A medição começou na leitura do catálogo. Na segunda execução, o app reutilizou os 831 efeitos sem precisar decodificá-los de novo.
+Durante a conversão, o app confere o avanço da leitura a cada segundo. Se não houver progresso por dois segundos, ele interrompe a tentativa. Os limites totais por tentativa são de 9 s para efeitos curtos e 50 s para os longos.
+
+O teste `cachelocal` da versão 2.0.2 usou uma pasta temporária e a saída de áudio silenciada. A medição começou depois da leitura do catálogo e inclui a preparação da saída. Na segunda execução, o app reutilizou os 831 efeitos sem precisar decodificá-los de novo.
 
 | Etapa | Primeira abertura | Com cache local |
 | --- | ---: | ---: |
-| 53 efeitos prioritários prontos | 4,51 s | 1,32 s |
-| 831 efeitos prontos, incluindo os prioritários | 98,37 s | 3,19 s |
+| 53 efeitos prioritários prontos | 1,02 s | 0,22 s |
+| 831 efeitos prontos, incluindo os prioritários | 21,51 s | 0,89 s |
 
-O teste usou uma pasta temporária e não mediu a abertura da janela nem a latência durante o jogo. Os tempos variam conforme o computador, a carga do Windows, o codec e o catálogo. Em um teste separado, duas decodificações de cada um de 25 efeitos de tamanhos variados produziram amostras idênticas.
+Em uma comparação separada, fizemos três execuções de cada versão no mesmo computador, com o mesmo cache e incluindo a leitura do catálogo. A mediana até os 53 efeitos prioritários ficarem prontos caiu de 473 ms na versão 2.0.1 para 354 ms na 2.0.2. Para os 831 efeitos, a mediana caiu de 1.114 ms para 966 ms. Os tempos variam conforme o computador, o codec e a carga do sistema. Essas medições não incluem a abertura da janela nem a latência durante o jogo.
 
 ### Reprodução
 
 O mixer soma as vozes em ponto flutuante, limita picos e reserva 24 vozes para combate, 8 para criaturas, 4 para ambiente e 4 para avisos. Ao esgotar um grupo, considera a prioridade antes de substituir uma voz. Durante a reprodução, o mixer pode pular até 100 ms de silêncio inicial abaixo de −80 dBFS, preservando 1 ms antes do ataque quando disponível. Os arquivos originais permanecem intactos.
 
-Um efeito já carregado dispensa acesso ao arquivo e decodificação no momento do pedido. Se uma variante estiver pronta, ela pode tocar enquanto outra carrega. Há até quatro decodificadores de efeitos em paralelo. Quando um efeito precisa ser carregado na hora, o app descarta o pedido de reprodução após um segundo para evitar que o som toque atrasado. Sons longos fora do cache podem usar até quatro saídas auxiliares. As músicas são lidas em blocos de 64 KiB para fluxos em memória, com até duas faixas na transição de aproximadamente 1,2 s.
+Um efeito já carregado dispensa acesso ao arquivo e decodificação no momento do pedido. Se uma variante estiver pronta, ela pode tocar enquanto outra carrega. Há até quatro decodificadores de efeitos em paralelo. Se um efeito precisa ser decodificado na hora, o mixer recebe as amostras antes da gravação do cache em disco. O app descarta pedidos de reprodução com mais de um segundo de atraso. Sons longos fora do cache podem usar até quatro saídas auxiliares. As músicas são lidas em blocos de 64 KiB para fluxos em memória, com até duas faixas na transição de aproximadamente 1,2 s.
 
 ## Dados locais
 
@@ -161,6 +163,6 @@ Os comandos a seguir percorrem uma pasta de capturas em PNG e suas subpastas. Su
 
 Para indicar uma instalação diferente, acrescente o caminho do Tibia ao fim dos comandos `catalogo`, `audio`, `musica`, `cache`, `cachelocal` ou `tempo`.
 
-Em uma amostra de 311 capturas da mesma instalação, o detector localizou a área de jogo em 306, a lista de batalha em 292 e a aba ativa do Server Log em 42. Encontrou minimapa e equipamento em 306 e reconheceu ao menos um padrão rápido de magia em 67. Como as imagens não foram classificadas manualmente uma a uma, esses números indicam quantas vezes o detector encontrou cada elemento. Não permitem calcular a taxa de acerto. Os testes sintéticos cobrem as barras entre 100% e 200%. Alguns rótulos laterais podem deixar de ser reconhecidos em escalas fracionárias.
+Em uma amostra de 322 capturas da mesma instalação, o detector localizou a área de jogo em 317, a lista de batalha em 303 e a aba ativa do Server Log em 42. Encontrou minimapa e equipamento em 317 e reconheceu ao menos um padrão rápido de magia em 71. Como as imagens não foram classificadas manualmente uma a uma, esses números indicam quantas vezes o detector encontrou cada elemento. Não permitem calcular a taxa de acerto. Os testes sintéticos cobrem as barras entre 100% e 200%. Alguns rótulos laterais podem deixar de ser reconhecidos em escalas fracionárias.
 
-O teste `tempo` simula 100 leituras de recortes com até oito magias. Mede o intervalo entre o quadro já disponível em memória e o primeiro bloco com sinal no mixer. Ficam fora da medição a renderização do jogo, a captura real, as barras, o OCR, o log e a saída física. Os testes offline não avaliam a compatibilidade com o anticheat do RTC.
+O teste `tempo` simula 100 leituras de recortes com até oito magias. Mede o intervalo entre o quadro já disponível em memória e o primeiro bloco com sinal no mixer. Na amostra com oito magias e intervalo de 4 ms entre leituras, a mediana foi de 7,31 ms e o percentil 95 foi de 12,94 ms. Ficam fora da medição a renderização do jogo, a captura real, as barras, o OCR, o log e a saída física. Os testes offline não avaliam a compatibilidade com o anticheat do RTC.

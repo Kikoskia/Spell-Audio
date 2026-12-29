@@ -36,7 +36,7 @@ Como o app não recebe os eventos diretamente do RTC, ele só reconhece ações 
 2. Na primeira abertura, o app procura o Tibia em `%LOCALAPPDATA%\Tibia`. Se os sons não forem encontrados, clique em **Escolher pasta** e selecione a pasta da instalação ou a subpasta `sounds`. Não é preciso indicar a pasta do RubinOT.
 3. Aguarde até o botão **Iniciar** ficar disponível. Isso acontece assim que os sons prioritários estão prontos. Os demais carregam em segundo plano.
 
-![Spell Audio 2.0.1 com a pasta do Tibia selecionada e os efeitos carregados](docs/interface.png)
+![Spell Audio 2.0.2 com a pasta do Tibia selecionada e os efeitos carregados](docs/interface.png)
 
 Na imagem, o catálogo do Tibia tem **598 efeitos**. Cada efeito pode ter várias gravações. O indicador **831/831 sons** mostra que o app carregou todos os arquivos de efeitos dessa instalação. Esses números variam conforme a versão do Tibia.
 

@@ -56,7 +56,7 @@ sealed partial class CastMonitor : IDisposable
     readonly Action<bool> onPause;
     readonly Action<string> onError;
     Bitmap frame;
-    byte[] pixels, mask, previous;
+    byte[] pixels, mask, previous, spellSnapshot;
     List<Cue> matches;
     bool stopped, paused, scanning, pending;
     double nextOcr, ocrStarted;
@@ -120,7 +120,7 @@ sealed partial class CastMonitor : IDisposable
         session++;
         if (frame != null) frame.Dispose();
         frame = null;
-        mask = pixels = previous = null;
+        mask = pixels = previous = spellSnapshot = null;
         matches = null;
         pending = false;
         nextOcr = 0;
@@ -234,7 +234,7 @@ sealed partial class CastMonitor : IDisposable
         }
         var current = reader.Mask(logFrame);
         if (SameMask(logMask, current)) return;
-        logMask = (byte[])current.Clone();
+        CopySnapshot(current, ref logMask);
         logStarted = now;
         ReadLog(logMask, generation);
     }
@@ -346,7 +346,8 @@ sealed partial class CastMonitor : IDisposable
                 pending = false;
                 ocrStarted = now;
                 nextOcr = now + .045;
-                Recognize((byte[])mask.Clone(), session);
+                CopySnapshot(mask, ref spellSnapshot);
+                Recognize(spellSnapshot, session);
             }
             CheckLog();
         }
@@ -354,6 +355,13 @@ sealed partial class CastMonitor : IDisposable
         {
             onError("A leitura falhou. Confira se a área está visível e se a captura é permitida.");
         }
+    }
+
+    // Cada leitor tem uma cópia própria. Só a atualiza depois que o OCR anterior termina.
+    internal static void CopySnapshot(byte[] source, ref byte[] snapshot)
+    {
+        if (snapshot == null || snapshot.Length != source.Length) snapshot = new byte[source.Length];
+        Buffer.BlockCopy(source, 0, snapshot, 0, source.Length);
     }
 
     internal static bool SameMask(byte[] a, byte[] b)

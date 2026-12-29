@@ -179,6 +179,13 @@ static class EventTests
             events.Configure(null, new Discovery("Exemplo", state));
             events.Observe(new[] { "10:00 Loot of a bear: gold." }, 0);
             Check(!Directory.Exists(folder), "Uma linha anterior à sessão salvou um registro.");
+            // Várias espécies usam a mesma gravação. A linha antiga já saiu do recorte.
+            var loot = new Events();
+            loot.Observe(new[] { "10:00 Loot of a rat: nothing." }, 0);
+            Check(loot.Observe(new[] { "10:00 Loot of a giant rat: gold." }, 1)
+                .SequenceEqual(new[] { 2626 }), "Duas espécies diferentes foram tratadas como um só saque.");
+            Check(loot.Observe(new[] { "10:00 Loot of a giant rat: 2 gold coins." }, 2).Count == 0,
+                "Uma correção na lista de itens repetiu o som de saque.");
             Check(events.Observe(new[] { "10:01 Loot of a dragon: gold." }, 1)
                 .SequenceEqual(new[] { 2608, 2771 }), "O primeiro saque local não gerou aviso.");
             Check(events.Observe(new[] { "10:02 Loot of a dragon: nothing." }, 3)

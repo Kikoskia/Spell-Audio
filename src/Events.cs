@@ -58,9 +58,21 @@ sealed partial class Events
 
     readonly Dictionary<string, int> custom = new Dictionary<string, int>(StringComparer.Ordinal);
     readonly Dictionary<string, int> tracks = new Dictionary<string, int>(StringComparer.Ordinal);
-    readonly Dictionary<long, int> history = new Dictionary<long, int>();
-    readonly Dictionary<long, int> occurrences = new Dictionary<long, int>();
-    readonly Queue<long> order = new Queue<long>();
+    // O mesmo efeito pode representar saques de espécies diferentes no mesmo horário.
+    struct LogKey : IEquatable<LogKey>
+    {
+        public long Event;
+        public string Species;
+        public bool Equals(LogKey other) { return Event == other.Event && Species == other.Species; }
+        public override bool Equals(object obj) { return obj is LogKey && Equals((LogKey)obj); }
+        public override int GetHashCode()
+        {
+            return Event.GetHashCode() ^ (Species == null ? 0 : Species.GetHashCode());
+        }
+    }
+    readonly Dictionary<LogKey, int> history = new Dictionary<LogKey, int>();
+    readonly Dictionary<LogKey, int> occurrences = new Dictionary<LogKey, int>();
+    readonly Queue<LogKey> order = new Queue<LogKey>();
     readonly Dictionary<int, double> last = new Dictionary<int, double>();
     bool primed;
     double health = -1;
@@ -164,7 +176,7 @@ sealed partial class Events
         return true;
     }
 
-    // Guarda só o horário, o efeito, o sentido do dano e a contagem de linhas.
+    // Não guarda o texto completo da linha nem a lista de itens do saque.
     // Uma correção do OCR no fim da mesma linha não gera um segundo som.
     public List<int> Observe(IEnumerable<string> lines, double time, bool emit = true)
     {
@@ -189,7 +201,12 @@ sealed partial class Events
             bool damage = (effect >= 2002 && effect <= 2012) || (effect >= 100 && effect <= 107);
             bool incoming = damage && message.StartsWith("you lose ", StringComparison.Ordinal);
             int group = damage ? (incoming ? 2008 : 0) : effect;
-            long key = ((long)seconds << 33) | (incoming ? 1L << 32 : 0) | (uint)eventKey;
+            var key = new LogKey { Event = ((long)seconds << 33) | (incoming ? 1L << 32 : 0) | (uint)eventKey };
+            if (message.StartsWith("loot of ", StringComparison.Ordinal))
+            {
+                var loot = Loot.Match(message);
+                if (loot.Success) key.Species = loot.Groups[1].Value.Trim();
+            }
             int count, seen;
             occurrences.TryGetValue(key, out count);
             occurrences[key] = ++count;
@@ -203,12 +220,8 @@ sealed partial class Events
             if (!emit || !primed || Older(seconds, latest) || seconds != newest) continue;
             if (track != NoTrackChange) MusicIndex = track;
             if (effect != 0 && result.Count < 4 && Fresh(group, time)) result.Add(effect);
-            if (discoveries != null && message.StartsWith("loot of ", StringComparison.Ordinal))
-            {
-                var loot = Loot.Match(message);
-                if (loot.Success && discoveries.First(loot.Groups[1].Value) &&
-                    result.Count < 4 && Fresh(2771, time)) result.Add(2771);
-            }
+            if (discoveries != null && key.Species != null && discoveries.First(key.Species) &&
+                result.Count < 4 && Fresh(2771, time)) result.Add(2771);
         }
         // Compara com o quadro anterior, não com um máximo permanente. Assim,
         // um horário lido errado não bloqueia o resto da sessão.

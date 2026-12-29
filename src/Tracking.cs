@@ -209,7 +209,7 @@ sealed partial class CastMonitor
         if (!CaptureZone(area, ref zone.Image)) return false;
         var mask = zone.Reader.Mask(zone.Image);
         if (SameMask(zone.Mask, mask)) return true;
-        zone.Mask = (byte[])mask.Clone();
+        CopySnapshot(mask, ref zone.Mask);
         zone.Started = now;
         ReadZone(zone, zone.Mask, area.Size, generation);
         return !paused && !stopped;

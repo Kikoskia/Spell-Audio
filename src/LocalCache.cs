@@ -18,7 +18,13 @@ sealed partial class SoundBus
     internal int Restored { get { return disk == null ? 0 : disk.Restored; } }
     internal int Written { get { return disk == null ? 0 : disk.Saved; } }
 
-    async Task<Clip> GetClip(string path, CancellationToken cancel, Pcm.Decoder decoder)
+    struct Loaded
+    {
+        public Clip Sound;
+        public byte[] SaveKey;
+    }
+
+    async Task<Loaded> GetClip(string path, CancellationToken cancel, Pcm.Decoder decoder)
     {
         cancel.ThrowIfCancellationRequested();
         // A origem é sempre obrigatória. A chave e a decodificação usam exatamente os mesmos bytes.
@@ -26,13 +32,12 @@ sealed partial class SoundBus
         byte[] key = null;
         if (disk != null)
         {
-            Clip cached = disk.Read(ogg, out key);
-            if (cached != null) return cached;
+            Clip cached = disk.Read(ogg, out key, decoder);
+            if (cached != null) return new Loaded { Sound = cached };
         }
         var clip = new Clip(await decoder.Decode(ogg, cancel).ConfigureAwait(false));
         cancel.ThrowIfCancellationRequested();
-        if (key != null) disk.Save(key, clip);
-        return clip;
+        return new Loaded { Sound = clip, SaveKey = key };
     }
 
     sealed class LocalCache
@@ -101,7 +106,7 @@ sealed partial class SoundBus
             return true;
         }
 
-        public Clip Read(byte[] ogg, out byte[] key)
+        public Clip Read(byte[] ogg, out byte[] key, Pcm.Decoder decoder = null)
         {
             key = null;
             if (folder == null) return null;
@@ -116,11 +121,12 @@ sealed partial class SoundBus
                     long payload = file.Length - Header - Digest;
                     if (payload < 4 || payload > MaxPayload || payload % 4 != 0) return null;
                     int size = (int)payload;
-                    var data = new byte[Header + size + Digest];
+                    int length = Header + size + Digest;
+                    var data = decoder == null ? new byte[length] : decoder.Scratch(length);
                     int offset = 0;
-                    while (offset < data.Length)
+                    while (offset < length)
                     {
-                        int count = file.Read(data, offset, data.Length - offset);
+                        int count = file.Read(data, offset, length - offset);
                         if (count == 0) return null;
                         offset += count;
                     }
@@ -137,7 +143,7 @@ sealed partial class SoundBus
             catch (Exception) { Limited = true; return null; }
         }
 
-        public void Save(byte[] key, Clip clip)
+        public void Save(byte[] key, Clip clip, Pcm.Decoder decoder = null)
         {
             if (folder == null) return;
             string temporary = null;
@@ -145,7 +151,8 @@ sealed partial class SoundBus
             {
                 int size = checked(clip.Samples.Length * sizeof(short));
                 if (size < 4 || size > MaxPayload || size % 4 != 0) return;
-                var data = new byte[Header + size + Digest];
+                int length = Header + size + Digest;
+                var data = decoder == null ? new byte[length] : decoder.Scratch(length);
                 Buffer.BlockCopy(BitConverter.GetBytes(Magic), 0, data, 0, 4);
                 Buffer.BlockCopy(BitConverter.GetBytes(clip.FirstSignal), 0, data, 4, 4);
                 Buffer.BlockCopy(key, 0, data, 8, Digest);
@@ -157,7 +164,7 @@ sealed partial class SoundBus
                     var info = new FileInfo(Entry(key));
                     if (info.Exists && (info.Attributes & FileAttributes.ReparsePoint) != 0) throw new IOException();
                     long oldSize = info.Exists ? info.Length : 0;
-                    if (used - oldSize + data.Length > Limit || drive.AvailableFreeSpace < Reserve + data.Length)
+                    if (used - oldSize + length > Limit || drive.AvailableFreeSpace < Reserve + length)
                     {
                         Limited = true;
                         return;
@@ -166,12 +173,12 @@ sealed partial class SoundBus
                     using (var file = new FileStream(next, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                     {
                         temporary = next;
-                        file.Write(data, 0, data.Length);
+                        file.Write(data, 0, length);
                     }
                     if (info.Exists) File.Replace(next, info.FullName, null);
                     else File.Move(next, info.FullName);
                     temporary = null;
-                    used += data.Length - oldSize;
+                    used += length - oldSize;
                     Interlocked.Increment(ref saved);
                 }
             }

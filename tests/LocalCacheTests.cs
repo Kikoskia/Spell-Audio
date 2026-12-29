@@ -15,6 +15,13 @@ sealed partial class SoundBus
     // Sem Tibia ou áudio real. Exercita o formato, a recuperação e os limites.
     internal static void CheckDiskFormat(string root)
     {
+        var progress = new Pcm.DecodeProgress(4000000);
+        CheckDisk(!progress.Expired(1000, 0) && !progress.Expired(2000, 2048) &&
+            !progress.Expired(3000, 2048) && progress.Expired(4000, 2048),
+            "O controle de espera não distinguiu progresso de uma parada do decodificador.");
+        CheckDisk(new Pcm.DecodeProgress(1024).Expired(2000, 0) &&
+            new Pcm.DecodeProgress(1024).Expired(9000, 512) && new Pcm.DecodeProgress(4000000).Expired(50000, 512),
+            "O decodificador ultrapassou o limite de espera.");
         const int millisecond = Pcm.Rate * Pcm.Channels / 1000;
         var pcm = Enumerable.Repeat(.1f, 20 * millisecond).ToArray();
         Array.Clear(pcm, 4 * millisecond, millisecond - 1);
@@ -45,8 +52,18 @@ sealed partial class SoundBus
             hit.Samples.SequenceEqual(original.Samples), "A segunda leitura alterou o PCM ou o início do som.");
         CheckDisk(again.Read(changed, out other) == null && !key.SequenceEqual(other),
             "Alteração de mesmo tamanho não invalidou a entrada.");
-        again.Save(other, new Clip(new[] { .25f, -.25f }));
-        string second = Directory.GetFiles(folder, "*.sac").Single(s => s != entry);
+        string second;
+        using (var decoder = new Pcm.Decoder())
+        {
+            var buffer = decoder.Scratch(200000);
+            var small = new Clip(new[] { .25f, -.25f });
+            again.Save(other, small, decoder);
+            second = Directory.GetFiles(folder, "*.sac").Single(s => s != entry);
+            CheckDisk(new FileInfo(second).Length == 40 + 4 + 32 && decoder.Scratch(2048) == buffer &&
+                again.Read(source, out key, decoder).Samples.SequenceEqual(original.Samples) &&
+                again.Read(changed, out other, decoder).Samples.SequenceEqual(small.Samples),
+                "A reutilização do buffer alterou o tamanho ou o conteúdo do cache.");
+        }
         File.WriteAllBytes(second, good);
         CheckDisk(again.Read(changed, out other) == null, "Som trocado entre duas chaves.");
         foreach (int pos in new[] { 0, 4, 8, 42, good.Length - 1 })

@@ -21,6 +21,7 @@ static class Tests
                 VisionTests.Run();
                 HudTests.Run();
                 EventTests.Run();
+                SoundBus.CheckEviction();
                 SessionTests();
                 Console.WriteLine("Catálogo, reconhecimento e controle de sessão passaram nos testes locais.");
             }
@@ -108,6 +109,16 @@ static class Tests
             Target.Accepts(new Size(84, 30)) || Target.Accepts(new Size(800, 401)))
             throw new Exception("A validação das dimensões falhou.");
         var mask = new byte[] { 0, 1, 0 };
+        byte[] snapshot = null;
+        CastMonitor.CopySnapshot(mask, ref snapshot);
+        var first = snapshot;
+        mask[1] = 0;
+        if (snapshot[1] != 1) throw new Exception("A captura alterou uma cópia em uso pelo OCR.");
+        CastMonitor.CopySnapshot(mask, ref snapshot);
+        if (snapshot != first || snapshot[1] != 0) throw new Exception("O leitor deixou de reutilizar a cópia.");
+        CastMonitor.CopySnapshot(new byte[] { 1, 0 }, ref snapshot);
+        if (snapshot.Length != 2 || snapshot[0] != 1) throw new Exception("A cópia manteve o tamanho antigo.");
+        mask[1] = 1;
         if (!CastMonitor.SameMask(mask, (byte[])mask.Clone()) ||
             CastMonitor.SameMask(mask, new byte[] { 0, 1, 1 }) || CastMonitor.SameMask(mask, null))
             throw new Exception("A conferência da máscara falhou.");

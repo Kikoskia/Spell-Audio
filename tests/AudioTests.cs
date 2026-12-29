@@ -20,6 +20,16 @@ sealed partial class SoundBus
                 !bus.cache.ContainsKey("novo") || bus.cache.ContainsKey("antigo"))
                 throw new InvalidOperationException("A rotação do cache não preservou os efeitos fixos.");
         }
+        using (var bus = new SoundBus())
+        {
+            bus.Remember("antigo", new Clip(new[] { .25f, .25f }));
+            bus.Remember("novo", new Clip(new[] { .5f, .5f }));
+            bus.ready = bus.running = true;
+            if (!bus.Play(new Cue { Id = 1105, Paths = new[] { "antigo" } }) ||
+                bus.recent.Last.Value != "antigo")
+                throw new InvalidOperationException("O uso de uma magia não atualizou a ordem do cache.");
+            bus.running = false;
+        }
     }
 
     internal bool FullBudget { get { return budget == MaxBytes; } }
@@ -57,7 +67,7 @@ sealed partial class SoundBus
         var clock = Stopwatch.StartNew();
         while (clock.ElapsedMilliseconds < 12000)
         {
-            lock (sync) if (loading.Count == 0) return;
+            lock (sync) if (loading.Count == 0 && saving == 0) return;
             Thread.Sleep(10);
         }
         throw new TimeoutException("A fila de efeitos não terminou.");
