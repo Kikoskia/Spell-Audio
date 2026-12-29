@@ -13,6 +13,8 @@ sealed class AreaPicker : Form
     bool dragging;
     readonly Font tip = new Font("Segoe UI", 12, FontStyle.Bold);
     public Rectangle Area { get; private set; }
+    public Rectangle LogArea { get; private set; }
+    bool second;
 
     public AreaPicker()
     {
@@ -27,7 +29,11 @@ sealed class AreaPicker : Form
         Cursor = Cursors.Cross;
         DoubleBuffered = true;
         KeyPreview = true;
-        KeyDown += (s, e) => { if (e.KeyCode == Keys.Escape) DialogResult = DialogResult.Cancel; };
+        KeyDown += (s, e) =>
+        {
+            if (e.KeyCode == Keys.Escape) DialogResult = DialogResult.Cancel;
+            if (e.KeyCode == Keys.Enter && second && !dragging) DialogResult = DialogResult.OK;
+        };
         Deactivate += (s, e) => { if (Visible && DialogResult == DialogResult.None) DialogResult = DialogResult.Cancel; };
     }
 
@@ -51,13 +57,28 @@ sealed class AreaPicker : Form
         if (!dragging || e.Button != MouseButtons.Left) return;
         OnMouseMove(e);
         dragging = Capture = false;
-        Area = RectangleToScreen(box);
-        DialogResult = DialogResult.OK;
+        if (ValidBox())
+        {
+            if (second)
+            {
+                LogArea = RectangleToScreen(box);
+                DialogResult = DialogResult.OK;
+                return;
+            }
+            Area = RectangleToScreen(box);
+            second = true;
+        }
+        box = Rectangle.Empty;
+        Invalidate();
     }
+
+    bool ValidBox() { return second ? Target.AcceptsLog(box.Size) : Target.Accepts(box.Size); }
 
     protected override void OnPaint(PaintEventArgs e)
     {
-        const string text = "Arraste para marcar as palavras amarelas da magia.     Esc para cancelar";
+        string text = second
+            ? "2 de 2   •   Marque as últimas linhas do Server Log (200–1200 × 24–180 px).   Enter para pular.   Esc cancela."
+            : "1 de 2   •   Marque as palavras amarelas da magia (85–800 × 30–400 px).    Esc cancela.";
         foreach (var screen in Screen.AllScreens)
         {
             var area = RectangleToClient(screen.WorkingArea);
@@ -66,7 +87,7 @@ sealed class AreaPicker : Form
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.WordBreak);
         }
         if (!dragging) return;
-        var color = Target.Accepts(box.Size) ? Color.Aquamarine : Color.Orange;
+        var color = ValidBox() ? Color.Aquamarine : Color.Orange;
         using (var pen = new Pen(color, 3)) e.Graphics.DrawRectangle(pen, box);
         TextRenderer.DrawText(e.Graphics, box.Width + " × " + box.Height, tip,
             new Point(box.Left, Math.Max(0, box.Top - tip.Height - 4)), color);
@@ -92,13 +113,17 @@ sealed class Target
     [DllImport("user32.dll")] static extern bool IsIconic(IntPtr window);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    static extern int GetClassName(IntPtr window, StringBuilder buffer, int size);
+    static extern int GetWindowText(IntPtr window, StringBuilder buffer, int size);
+    [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr window, out Bounds bounds);
+    [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr window, ref Point point);
 
     readonly IntPtr window;
     readonly uint pid;
     readonly Bounds initial;
-    readonly Point[] checks = new Point[9];
-    public readonly Rectangle Area;
+    readonly Point[] checks;
+    readonly StringBuilder title = new StringBuilder(256);
+    readonly string initialTitle;
+    public readonly Rectangle Area, LogArea, TopStrip;
 
     public static bool Accepts(Size size)
     {
@@ -107,23 +132,50 @@ sealed class Target
 
     public static IntPtr Foreground() { return GetForegroundWindow(); }
 
-    public Target(IntPtr selected, Rectangle area)
+    public static bool AcceptsLog(Size size)
     {
-        if (!Accepts(area.Size))
-            throw new ArgumentException("Marque uma área de 85 a 800 px de largura e 30 a 400 px de altura.");
+        return size.Width >= 200 && size.Width <= 1200 && size.Height >= 24 && size.Height <= 180;
+    }
+
+    internal static bool InGame(string value)
+    {
+        const string prefix = "RubinOT Client - ";
+        if (value == null || !value.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return false;
+        string suffix = value.Substring(prefix.Length).Trim().ToLowerInvariant();
+        return suffix.Length >= 2 && suffix.Length < 64 && char.IsLetter(suffix[0]) &&
+            !suffix.Contains("login") && !suffix.Contains("character list") &&
+            !suffix.Contains("connecting") && !suffix.Contains("seleção de personagem");
+    }
+
+    public Target(IntPtr selected, Rectangle area, Rectangle log)
+    {
+        if (!Accepts(area.Size) || (!log.IsEmpty && !AcceptsLog(log.Size)))
+            throw new ArgumentException("Marque novamente as áreas de leitura.");
         window = selected;
         Area = area;
-        var name = new StringBuilder(256);
-        GetClassName(window, name, name.Capacity);
+        LogArea = log;
+        GetWindowText(window, title, title.Capacity);
+        initialTitle = title.ToString();
+        Bounds client;
+        Point origin = Point.Empty;
         if (window == IntPtr.Zero || GetWindowThreadProcessId(window, out pid) == 0 ||
-            pid == OwnId() || name.ToString() == "Progman" ||
-            name.ToString() == "WorkerW" || name.ToString().StartsWith("Shell_", StringComparison.Ordinal) ||
-            !GetWindowRect(window, out initial) ||
-            !Rectangle.FromLTRB(initial.Left, initial.Top, initial.Right, initial.Bottom).Contains(area) ||
-            !Screen.FromRectangle(area).Bounds.Contains(area))
-            throw new ArgumentException("Deixe o jogo em primeiro plano e marque uma área dentro da janela.");
+            pid == OwnId() || !InGame(initialTitle) || !GetWindowRect(window, out initial) ||
+            !GetClientRect(window, out client) || !ClientToScreen(window, ref origin))
+            throw new ArgumentException("Entre com o personagem e deixe o cliente do RubinOT em primeiro plano.");
+        var bounds = new Rectangle(origin, new Size(client.Right, client.Bottom));
+        TopStrip = new Rectangle(origin.X, origin.Y, client.Right, 48);
+        var monitor = Screen.FromRectangle(area).Bounds;
+        if (client.Right < 320 || client.Right > 8192 || !bounds.Contains(area) ||
+            !monitor.Contains(area) || !monitor.Contains(TopStrip) ||
+            (!log.IsEmpty && (!bounds.Contains(log) || !monitor.Contains(log))))
+            throw new ArgumentException("Deixe o jogo em um monitor e marque as áreas dentro da janela.");
+        checks = new Point[log.IsEmpty ? 9 : 18];
+        Points(area, 0);
+        if (!log.IsEmpty) Points(log, 9);
+    }
 
-        int i = 0;
+    void Points(Rectangle area, int i)
+    {
         foreach (int x in new[] { 1, area.Width / 2, area.Width - 2 })
             foreach (int y in new[] { 1, area.Height / 2, area.Height - 2 })
                 checks[i++] = new Point(area.X + x, area.Y + y);
@@ -136,10 +188,10 @@ sealed class Target
 
     public enum State { Ready, Hidden, Changed }
 
-    public void Capture(Bitmap frame)
+    public void Capture(Rectangle area, Bitmap frame)
     {
         using (var surface = Graphics.FromImage(frame))
-            surface.CopyFromScreen(Area.Location, Point.Empty, Area.Size, CopyPixelOperation.SourceCopy);
+            surface.CopyFromScreen(area.Location, Point.Empty, area.Size, CopyPixelOperation.SourceCopy);
     }
 
     public State Check()
@@ -147,6 +199,9 @@ sealed class Target
         uint current;
         if (GetWindowThreadProcessId(window, out current) == 0 || current != pid) return State.Changed;
         if (IsIconic(window) || GetForegroundWindow() != window) return State.Hidden;
+        if (GetWindowText(window, title, title.Capacity) != initialTitle.Length) return State.Changed;
+        for (int i = 0; i < initialTitle.Length; i++)
+            if (title[i] != initialTitle[i]) return State.Changed;
         Bounds now;
         if (!GetWindowRect(window, out now) || now.Left != initial.Left || now.Top != initial.Top ||
             now.Right != initial.Right || now.Bottom != initial.Bottom) return State.Changed;

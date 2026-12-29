@@ -129,7 +129,7 @@ sealed partial class MainWindow
         using (var title = Face(25, true))
             TextRenderer.DrawText(g, "Spell Audio", title, Box(85, 12, 224, 36), Color.White, Ink, flags);
         using (var small = Face(14, false))
-            TextRenderer.DrawText(g, "Efeitos sonoros para magias", small, Box(86, 46, 250, 24),
+            TextRenderer.DrawText(g, "Músicas e efeitos sonoros", small, Box(86, 46, 250, 24),
                 Color.FromArgb(198, 219, 226), Ink, flags);
         using (var label = Face(14, true))
         using (var dot = new SolidBrush(statusColor))

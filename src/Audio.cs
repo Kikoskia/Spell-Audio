@@ -25,6 +25,70 @@ static class Pcm
 {
     public const int Rate = 48000;
     public const int Channels = 2;
+    const int MaxSamples = 2000000;
+    const int MaxFileSize = 5000000;
+
+    // A posição da última página Vorbis é dada em amostras por canal.
+    // Lemos só o início e até uma página no fim, antes de iniciar a captura.
+    static bool LongEffect(string path, byte[] page)
+    {
+        using (var file = File.OpenRead(path))
+        {
+            if (file.Length > MaxFileSize) return true;
+            if (file.Length < 300 || !ReadBlock(file, page, 300)) return false;
+            int packet = 27 + page[26];
+            if (!OggPage(page, 0) || page[packet] != 1 || page[packet + 1] != 'v' ||
+                page[packet + 2] != 'o' || page[packet + 3] != 'r' || page[packet + 4] != 'b' ||
+                page[packet + 5] != 'i' || page[packet + 6] != 's') return false;
+            uint rate = BitConverter.ToUInt32(page, packet + 12);
+            uint serial = BitConverter.ToUInt32(page, 14);
+            if (rate == 0) return false;
+            int bytes = (int)Math.Min(page.Length, file.Length);
+            file.Seek(-bytes, SeekOrigin.End);
+            if (!ReadBlock(file, page, bytes)) return false;
+            for (int pos = bytes - 27; pos >= 0; pos--)
+            {
+                if (!OggPage(page, pos) || (page[pos + 5] & 4) == 0 ||
+                    BitConverter.ToUInt32(page, pos + 14) != serial) continue;
+                long samples = BitConverter.ToInt64(page, pos + 6);
+                return samples * (double)Rate * Channels / rate > MaxSamples;
+            }
+            return false;
+        }
+    }
+
+    static bool ReadBlock(Stream file, byte[] buffer, int length)
+    {
+        for (int offset = 0; offset < length; )
+        {
+            int n = file.Read(buffer, offset, length - offset);
+            if (n == 0) return false;
+            offset += n;
+        }
+        return true;
+    }
+
+    static bool OggPage(byte[] bytes, int pos)
+    {
+        return bytes[pos] == 'O' && bytes[pos + 1] == 'g' &&
+               bytes[pos + 2] == 'g' && bytes[pos + 3] == 'S';
+    }
+
+    public static Dictionary<string, bool> IndexEffects(Catalog book, Func<bool> stopped)
+    {
+        var result = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        var page = new byte[27 + 255 + 255 * 255];
+        foreach (var cue in book.Effects.Values)
+            foreach (var path in cue.Paths)
+            {
+                if (stopped()) return result;
+                if (result.ContainsKey(path)) continue;
+                try { result.Add(path, LongEffect(path, page)); }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
+        return result;
+    }
 
     public static AudioEncodingProperties Format()
     {
@@ -63,11 +127,11 @@ static class Pcm
         using (var file = File.OpenRead(path))
         using (var reader = new BinaryReader(file))
         {
-            if (file.Length < 64 || file.Length > 5000000)
+            if (file.Length < 64 || file.Length > MaxFileSize)
                 throw new InvalidDataException("Tamanho de áudio fora do limite.");
             bytes = reader.ReadBytes((int)file.Length);
         }
-        if (bytes.Length < 64 || bytes[0] != 'O' || bytes[1] != 'g' || bytes[2] != 'g' || bytes[3] != 'S')
+        if (bytes.Length < 64 || !OggPage(bytes, 0))
             throw new InvalidDataException("Arquivo Ogg inválido.");
 
         return Sight.WaitFor(StorageFile.CreateStreamedFileAsync("efeito.ogg", async request =>
@@ -106,7 +170,7 @@ static class Pcm
                 input.Stop();
                 input.AddOutgoingConnection(output);
                 int length = checked((int)Math.Round(input.Duration.TotalSeconds * Rate) * Channels);
-                if (length <= 0 || length > 2000000)
+                if (length <= 0 || length > MaxSamples)
                     throw new InvalidDataException("Duração do efeito fora do limite.");
 
                 float[] samples = new float[length];
@@ -136,7 +200,7 @@ static class Pcm
                 {
                     input.Start();
                     graph.Start();
-                    if (await Task.WhenAny(done.Task, Task.Delay(3500)).ConfigureAwait(false) != done.Task)
+                    if (await Task.WhenAny(done.Task, Task.Delay(6500)).ConfigureAwait(false) != done.Task)
                         throw new TimeoutException("O efeito demorou demais para carregar.");
                     await done.Task.ConfigureAwait(false);
                 }
@@ -151,9 +215,10 @@ static class Pcm
     }
 }
 
-sealed class SoundBus : IDisposable
+sealed partial class SoundBus : IDisposable
 {
     const int MaxVoices = 6;
+    const int MaxDecoders = 4;
     const int MaxBytes = 192 * 1024 * 1024;
     const float Gain = 0.25f;
 
@@ -181,16 +246,19 @@ sealed class SoundBus : IDisposable
     {
         public Clip Source;
         public int Position;
+        public long Deadline;
     }
 
     // O callback do dispositivo só usa 'sync'. Nunca espera pelo início ou fim do AudioGraph.
     readonly object lifecycle = new object();
     readonly object sync = new object();
     readonly Dictionary<string, Clip> cache = new Dictionary<string, Clip>(StringComparer.OrdinalIgnoreCase);
+    readonly Dictionary<string, int> loading = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+    Dictionary<string, bool> streams;
     readonly Voice[] voices = new Voice[MaxVoices];
     readonly Random random = new Random();
     float[] mix = new float[4096];
-    int count, bytes, nextPath;
+    int count, bytes, nextPath, generation;
     long signalTick;
     AudioGraph graph;
     AudioFrameInputNode feed;
@@ -208,6 +276,15 @@ sealed class SoundBus : IDisposable
     public double MemoryMB { get { lock (sync) return bytes / 1048576d; } }
     public long SignalTick { get { lock (sync) return signalTick; } }
 
+    public bool StreamInstead(Cue cue)
+    {
+        if (!Fast || cue == null || cue.Paths == null) return false;
+        bool stream;
+        foreach (var path in cue.Paths)
+            if (streams.TryGetValue(path, out stream) && stream) return true;
+        return false;
+    }
+
     public async Task Warm(Catalog book, bool testOnly = false)
     {
         lock (lifecycle)
@@ -223,6 +300,13 @@ sealed class SoundBus : IDisposable
         foreach (var cue in book.All)
             foreach (var path in cue.Paths)
                 if (unique.Add(path)) paths.Add(path);
+        foreach (int id in new[] { 12, 20, 2008, 2772, 2787, 2803 })
+        {
+            Cue cue;
+            if (!book.Effects.TryGetValue(id, out cue)) continue;
+            foreach (var path in cue.Paths)
+                if (unique.Add(path)) paths.Add(path);
+        }
         Total = paths.Count;
 
         AudioGraph device = null;
@@ -244,11 +328,24 @@ sealed class SoundBus : IDisposable
             input.AddOutgoingConnection(output);
             Period = device.SamplesPerQuantum;
 
-            int workers = Math.Min(4, Math.Max(1, Environment.ProcessorCount / 2));
+            var index = Task.Run(() => Pcm.IndexEffects(book, () => closed));
+            int workers = Math.Min(MaxDecoders, Math.Max(1, Environment.ProcessorCount / 2));
             var jobs = new Task[workers];
             for (int i = 0; i < workers; i++)
                 jobs[i] = Load(paths);
             await Task.WhenAll(jobs).ConfigureAwait(false);
+            streams = await index.ConfigureAwait(false);
+            // Se a carga simultânea falhar em poucos arquivos, tente esses sons
+            // individualmente. Não repita o catálogo inteiro se faltar o codec.
+            if (!closed && Cached > 0 && Cached < Total && Total - Cached <= 8)
+            {
+                var retry = new List<string>();
+                lock (sync)
+                    foreach (string path in paths)
+                        if (!cache.ContainsKey(path)) retry.Add(path);
+                nextPath = 0;
+                await Load(retry).ConfigureAwait(false);
+            }
 
             lock (lifecycle)
             {
@@ -290,13 +387,10 @@ sealed class SoundBus : IDisposable
             try
             {
                 var clip = new Clip(await Pcm.Decode(paths[i]).ConfigureAwait(false));
-                int size = clip.Samples.Length * sizeof(float);
                 lock (sync)
                 {
                     if (closed) return;
-                    if (bytes + size > MaxBytes) continue;
-                    cache.Add(paths[i], clip);
-                    bytes += size;
+                    Remember(paths[i], clip);
                 }
             }
             catch (Exception)
@@ -346,6 +440,7 @@ sealed class SoundBus : IDisposable
     {
         lock (sync)
         {
+            generation++;
             Array.Clear(voices, 0, count);
             count = 0;
             signalTick = 0;
@@ -379,15 +474,110 @@ sealed class SoundBus : IDisposable
                 if (cache.TryGetValue(cue.Paths[(start + i) % n], out clip)) break;
             if (clip == null) return false;
 
-            if (count == MaxVoices)
-            {
-                Array.Copy(voices, 1, voices, 0, MaxVoices - 1);
-                count--;
-            }
-            voices[count++] = new Voice { Source = clip, Position = clip.Offset };
-            signalTick = 0;
+            Queue(clip, 0);
             return true;
         }
+    }
+
+    void Queue(Clip clip, long deadline)
+    {
+        if (count == MaxVoices)
+        {
+            Array.Copy(voices, 1, voices, 0, MaxVoices - 1);
+            count--;
+        }
+        voices[count++] = new Voice { Source = clip, Position = clip.Offset, Deadline = deadline };
+        signalTick = 0;
+    }
+
+    void Remember(string path, Clip clip)
+    {
+        int size = clip.Samples.Length * sizeof(float);
+        if (bytes + size > MaxBytes || cache.ContainsKey(path)) return;
+        cache.Add(path, clip);
+        bytes += size;
+    }
+
+    // Quando a janela já está pronta, antecipa os efeitos de combate e saque
+    // mais comuns sem atrasar o botão Iniciar. Apenas um decodificador extra.
+    public void PrepareCombat(Catalog book)
+    {
+        if (!Fast || muted) return;
+        Task.Run(async () =>
+        {
+            foreach (int id in new[] { 2793, 3, 4, 5, 13, 14, 6, 7, 2002, 2004, 2632, 2638,
+                                       2621, 2608, 2626, 2641, 2617, 1016, 1021, 1115, 1117 })
+            {
+                Cue cue;
+                if (!book.Effects.TryGetValue(id, out cue) || StreamInstead(cue)) continue;
+                foreach (string path in cue.Paths)
+                {
+                    lock (sync)
+                    {
+                        if (!Fast || bytes >= 144 * 1024 * 1024) return;
+                        if (cache.ContainsKey(path) || loading.ContainsKey(path)) continue;
+                    }
+                    try
+                    {
+                        var clip = new Clip(await Pcm.Decode(path).ConfigureAwait(false));
+                        lock (sync) if (Fast) Remember(path, clip);
+                    }
+                    catch (Exception) { } // Ainda pode haver outra variante disponível.
+                }
+            }
+        });
+    }
+
+    // Um pedido repetido da mesma variante compartilha a decodificação em andamento.
+    // O limite também vale para pedidos antigos que o Windows ainda está finalizando.
+    public bool PlayEffect(Cue cue)
+    {
+        string path;
+        int token;
+        long deadline = Stopwatch.GetTimestamp() + Stopwatch.Frequency;
+        lock (sync)
+        {
+            if (!running || !Fast || cue == null || cue.Paths == null || cue.Paths.Length == 0)
+                return false;
+            path = cue.Paths[random.Next(cue.Paths.Length)];
+            bool stream;
+            if (!streams.TryGetValue(path, out stream) || stream) return false;
+            Clip clip;
+            if (cache.TryGetValue(path, out clip))
+            {
+                Queue(clip, deadline);
+                return true;
+            }
+            int previous;
+            if (loading.TryGetValue(path, out previous)) return previous == generation;
+            if (loading.Count >= MaxDecoders) return false;
+            token = generation;
+            loading.Add(path, token);
+        }
+        Schedule(path, token, deadline);
+        return true;
+    }
+
+    void Schedule(string path, int token, long deadline)
+    {
+        Task.Run(async () =>
+        {
+            Clip clip = null;
+            try
+            {
+                if (!closed && Stopwatch.GetTimestamp() <= deadline)
+                    clip = new Clip(await Pcm.Decode(path).ConfigureAwait(false));
+            }
+            catch (Exception) { } // Um arquivo ausente ou inválido só afeta este pedido.
+            lock (sync)
+            {
+                loading.Remove(path);
+                if (closed || clip == null) return;
+                Remember(path, clip);
+                if (running && Fast && token == generation && Stopwatch.GetTimestamp() <= deadline)
+                    Queue(clip, deadline); // Se o cache estiver cheio, só a voz mantém a referência.
+            }
+        });
     }
 
     void Mix(AudioFrameInputNode sender, FrameInputNodeQuantumStartedEventArgs args)
@@ -406,6 +596,11 @@ sealed class SoundBus : IDisposable
                 for (int v = 0; v < count; v++)
                 {
                     var voice = voices[v];
+                    if (voice.Deadline != 0)
+                    {
+                        if (Stopwatch.GetTimestamp() > voice.Deadline) continue;
+                        voice.Deadline = 0;
+                    }
                     var samples = voice.Source.Samples;
                     int n = Math.Min(length, samples.Length - voice.Position);
                     if (v == count - 1 && signalTick == 0 && voice.Position + n > voice.Source.FirstSignal)

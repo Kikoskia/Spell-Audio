@@ -1,7 +1,38 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Linq;
 using System.Threading;
+
+// A instrumentação do cache só entra na compilação dos testes.
+sealed partial class SoundBus
+{
+    internal void WaitForDecoders()
+    {
+        var clock = Stopwatch.StartNew();
+        while (clock.ElapsedMilliseconds < 12000)
+        {
+            lock (sync) if (loading.Count == 0) return;
+            Thread.Sleep(10);
+        }
+        throw new TimeoutException("A fila de efeitos não terminou.");
+    }
+
+    internal void CheckLimits(Cue[] cues)
+    {
+        lock (sync)
+        {
+            // O bloqueio mantém as conclusões pendentes até verificarmos a fila.
+            if (!PlayEffect(cues[0]) || !PlayEffect(cues[0]) || loading.Count != 1)
+                throw new InvalidOperationException("A mesma variante abriu dois decodificadores.");
+            for (int i = 1; i < MaxDecoders; i++)
+                if (!PlayEffect(cues[i])) throw new InvalidOperationException("Fila menor que o esperado.");
+            if (PlayEffect(cues[MaxDecoders]) || loading.Count != MaxDecoders)
+                throw new InvalidOperationException("O limite de decodificadores foi excedido.");
+            Clear();
+        }
+    }
+}
 
 static class AudioTests
 {
@@ -25,6 +56,44 @@ static class AudioTests
         }
         Check(tick >= start, "O mixer devolveu a marca de tempo de outra reprodução.");
         return (tick - start) * 1000d / Stopwatch.Frequency;
+    }
+
+    static void OnDemand(SoundBus bus, Catalog book)
+    {
+        bus.Clear();
+        int longEvents = book.Effects.Values.Count(bus.StreamInstead);
+        foreach (var cue in book.Effects.Values.Where(bus.StreamInstead))
+            Check(!bus.PlayEffect(cue), "Um efeito longo entrou no mixer de efeitos curtos.");
+        var cold = book.Effects.Values.OrderBy(c => c.Id)
+            .Where(c => !bus.StreamInstead(c))
+            .SelectMany(c => c.Paths)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Select(p => new Cue { Paths = new[] { p } })
+            .Where(c => !bus.HasSound(c)).Take(7).ToArray();
+        Check(cold.Length >= 7, "O teste precisa de sete efeitos curtos fora do cache inicial.");
+
+        var watch = Stopwatch.StartNew();
+        Check(bus.PlayEffect(cold[0]), "O pedido de efeito sob demanda foi recusado.");
+        bus.WaitForDecoders();
+        while (bus.SignalTick == 0 && watch.ElapsedMilliseconds < 1100) Thread.Sleep(1);
+        Check(bus.SignalTick > 0 && bus.HasSound(cold[0]), "Não houve sinal após a decodificação sob demanda.");
+        Console.WriteLine("Primeiro efeito sob demanda em {0} ms. {1} eventos longos separados do mixer.",
+            watch.ElapsedMilliseconds, longEvents);
+        bus.Clear();
+        Check(bus.PlayEffect(cold[0]), "A variante em cache não foi aceita.");
+        bus.Clear();
+
+        bus.CheckLimits(cold.Skip(1).ToArray());
+        bus.WaitForDecoders();
+        Thread.Sleep(60);
+        Check(bus.SignalTick == 0, "Um efeito foi disparado depois de limpar a fila.");
+        Check(bus.PlayEffect(cold[6]), "Falha ao iniciar o último pedido.");
+        bus.Stop();
+        Check(!bus.PlayEffect(cold[0]), "O mixer aceitou um efeito após a parada.");
+        bus.Start();
+        bus.WaitForDecoders();
+        Thread.Sleep(60);
+        Check(bus.SignalTick == 0, "Um pedido antigo tocou depois de reiniciar.");
     }
 
     public static void Run(Catalog book)
@@ -65,6 +134,7 @@ static class AudioTests
             Check(bus.SignalTick == 0 && !bus.Play(first), "O áudio não parou.");
             bus.Start();
             Measure(bus, first, 0);
+            OnDemand(bus, book);
         }
 
         // Fechar a janela enquanto ainda há efeitos em preparação deve liberar o cache.

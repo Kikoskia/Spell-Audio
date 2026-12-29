@@ -18,6 +18,9 @@ static class CatalogTests
         throw new Exception("O catálogo aceitou " + detail + ".");
     }
 
+    static readonly string Ambient = "sound-" + new string('e', 64) + ".ogg";
+    static readonly string Item = "sound-" + new string('f', 64) + ".ogg";
+
     // Cada nome tem menos de 128 bytes. Os comprimentos cabem em um único byte Protobuf.
     static void FileEntry(BinaryWriter writer, byte id, string name)
     {
@@ -26,7 +29,7 @@ static class CatalogTests
         writer.Write(bytes);
     }
 
-    static void WriteIndex(string path, string first, string second)
+    static void WriteIndex(string path, string first, string second, string song = null)
     {
         using (var writer = new BinaryWriter(File.Create(path)))
         {
@@ -35,6 +38,21 @@ static class CatalogTests
             // Eventos 1123 (exura ico) e 1010 (utevo lux) com um único som.
             writer.Write(new byte[] { 18, 7, 8, 227, 8, 42, 2, 8, 2 });
             writer.Write(new byte[] { 18, 7, 8, 242, 7, 42, 2, 8, 1 });
+            if (song != null)
+            {
+                // Evento de ataque com uma referência cruzada para uma música.
+                writer.Write(new byte[] { 18, 8, 8, 3, 50, 4, 8, 2, 8, 4 });
+                // Duas faixas apontam para o mesmo arquivo. A terceira não está instalada.
+                writer.Write(new byte[] { 42, 6, 8, 7, 16, 4, 24, 3 });
+                writer.Write(new byte[] { 42, 6, 8, 8, 16, 4, 24, 1 });
+                writer.Write(new byte[] { 42, 6, 8, 9, 16, 5, 24, 2 });
+                FileEntry(writer, 4, song);
+                // Os sons de ambiente e de item não precisam ter um evento associado.
+                writer.Write(new byte[] { 26, 4, 8, 3, 16, 6 });
+                writer.Write(new byte[] { 34, 10, 8, 8, 16, 9, 26, 4, 8, 1, 16, 7 });
+                FileEntry(writer, 6, Ambient);
+                FileEntry(writer, 7, Item);
+            }
             FileEntry(writer, 1, first);
             FileEntry(writer, 2, second);
         }
@@ -76,12 +94,38 @@ static class CatalogTests
             var catalog = new Catalog(root);
             Check(catalog.All.Count == 3 && catalog.Words["exori"].Paths.Length == 2,
                 "Falha ao filtrar as referências ausentes ou repetidas.");
+            Check(catalog.Music.Length == 0, "Um arquivo de efeito entrou na trilha sonora.");
             var cues = catalog.Match(new[] {
                 null, "", "EXORI", "ex0ri!", "Ágata casts: Exura    ICO!", "utevo 1ux.",
                 "exori gran", "texto exori", "exura icoo", "exori, tente outra vez"
             });
             Check(cues.Select(c => c.Id).SequenceEqual(new[] { 1080, 1123, 1010 }),
                 "A normalização do OCR mudou a magia ou aceitou uma frase incompleta.");
+
+            string song = "sound-" + new string('d', 64) + ".ogg";
+            File.WriteAllBytes(Path.Combine(folder, song), new byte[0]);
+            File.WriteAllBytes(Path.Combine(folder, Ambient), new byte[0]);
+            File.WriteAllBytes(Path.Combine(folder, Item), new byte[0]);
+            WriteIndex(index, first, second, song);
+            catalog = new Catalog(root);
+            Check(catalog.All.Count == 3 && catalog.Effects.Count == 4 &&
+                catalog.Effects[3].Paths.SequenceEqual(new[] { Path.Combine(folder, second) }),
+                "Os efeitos, as magias e as músicas não foram separados corretamente.");
+            Check(catalog.Music.SequenceEqual(new[] { Path.Combine(folder, song) }),
+                "A trilha sonora contém faixas ausentes ou repetidas.");
+            Check(catalog.LocalClips.Count == 4 && !catalog.LocalClips.ContainsKey(4) &&
+                catalog.LocalClips[6] == Path.Combine(folder, Ambient) &&
+                catalog.LocalClips[7] == Path.Combine(folder, Item),
+                "O índice de arquivos locais misturou IDs de itens, músicas ou ambientes.");
+            var rules = new Events();
+            rules.Parse(catalog, new[] { "3|Training started", "arquivo:6|Entered the forest" });
+            rules.Observe(new string[0], 0);
+            Check(rules.Observe(new[] { "15:00 Training started.", "15:01 Entered the forest!" }, 1)
+                .SequenceEqual(new[] { 3, -6 }), "As regras locais não foram aplicadas.");
+            bool rejected = false;
+            try { rules.Parse(catalog, new[] { "arquivo:4|Music" }); }
+            catch (InvalidDataException) { rejected = true; }
+            Check(rejected, "O editor de regras aceitou música como efeito.");
 
             File.Delete(Path.Combine(folder, second));
             Check(new Catalog(root).Words["exori"].Paths.Length == 1, "Uma variação ausente impediu o uso da outra.");

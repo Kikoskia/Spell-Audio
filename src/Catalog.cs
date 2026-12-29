@@ -23,6 +23,11 @@ sealed class Catalog
     static readonly Regex AudioName = new Regex(@"\Asound-[a-fA-F0-9]{64}\.ogg\z");
 
     public readonly string Folder;
+    public readonly string[] Music;
+    // LocalClips usa o ID do arquivo. Effects usa o ID do evento, que pode ter várias versões.
+    public readonly Dictionary<int, string> LocalClips = new Dictionary<int, string>();
+    public readonly Dictionary<int, Cue> Effects = new Dictionary<int, Cue>();
+    // All e Words contêm só as magias reconhecíveis por texto.
     public readonly List<Cue> All = new List<Cue>();
     public readonly Dictionary<string, Cue> Words = new Dictionary<string, Cue>(StringComparer.OrdinalIgnoreCase);
 
@@ -39,7 +44,7 @@ sealed class Catalog
     public Catalog(string path)
     {
         Folder = ResolveFolder(path);
-        var index = ReadIndex();
+        Music = ReadIndex();
         using (var stream = typeof(Catalog).Assembly.GetManifestResourceStream("magias.txt"))
         {
             if (stream == null) throw new InvalidDataException("A lista de magias não foi incluída na compilação.");
@@ -51,20 +56,13 @@ sealed class Catalog
                     if (string.IsNullOrWhiteSpace(line)) continue;
                     string[] parts = line.Split('|');
                     int id = int.Parse(parts[0], CultureInfo.InvariantCulture);
-                    string[] paths;
-                    if (!index.TryGetValue(id, out paths)) continue;
-                    // O catálogo inclui centenas de efeitos que o aplicativo não usa.
-                    // Só consultamos o disco para os arquivos das magias mapeadas.
-                    if (paths.Length > 32) throw new InvalidDataException(InvalidFormat);
-                    paths = paths.Where(RegularFile).ToArray();
-                    if (paths.Length == 0) continue;
+                    Cue cue;
+                    if (!Effects.TryGetValue(id, out cue)) continue;
 
                     // O intervalo só evita repetições enquanto o texto continua visível.
                     double seconds = double.Parse(parts[2], CultureInfo.InvariantCulture);
-                    var cue = new Cue {
-                        Id = id, Words = parts[1], Paths = paths,
-                        Cooldown = Math.Max(0.8, Math.Min(3, seconds * 0.78))
-                    };
+                    cue.Words = parts[1];
+                    cue.Cooldown = Math.Max(0.8, Math.Min(3, seconds * 0.78));
                     Words.Add(cue.Words, cue);
                     All.Add(cue);
                 }
@@ -150,15 +148,25 @@ sealed class Catalog
         throw new InvalidDataException(InvalidFormat);
     }
 
-    // No catálogo local, a tabela 1 liga os IDs aos OGG e a tabela 2 liga os eventos aos IDs.
-    // As duas podem aparecer em qualquer ordem. Um evento pode ter várias opções de áudio.
-    Dictionary<int, string[]> ReadIndex()
+    // Arquivos (1), eventos (2), ambientes (3), itens (4) e músicas (5) podem vir em qualquer ordem.
+    // O ID de uma faixa não é o ID do arquivo. Essa leitura só indexa os caminhos locais.
+    string[] ReadIndex()
     {
+        // Uma única consulta à pasta evita abrir cada arquivo para validar os atributos.
+        var local = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var file in new DirectoryInfo(Folder).EnumerateFiles("sound-*.ogg"))
+        {
+            if (local.Count >= 16384) throw new InvalidDataException(InvalidFormat);
+            if ((file.Attributes & FileAttributes.ReparsePoint) == 0 && AudioName.IsMatch(file.Name))
+                local[file.Name] = file.FullName;
+        }
         var files = new Dictionary<int, string>();
         var events = new Dictionary<int, int[]>();
+        var clips = new HashSet<int>();
+        var tracks = new SortedDictionary<int, int>();
         foreach (var record in Fields(ReadFile(ReadManifest(), 4000000)))
         {
-            if (record.Tag != 1 && record.Tag != 2) continue;
+            if (record.Tag < 1 || record.Tag > 5) continue;
             var fields = Fields(record.Data).ToList();
             int id = fields.FirstOrDefault(f => f.Tag == 1).Number;
             if (id <= 0) continue;
@@ -167,24 +175,54 @@ sealed class Catalog
                 byte[] bytes = fields.FirstOrDefault(f => f.Tag == 2).Data;
                 if (bytes == null) continue;
                 string name = Encoding.ASCII.GetString(bytes);
-                if (AudioName.IsMatch(name)) files[id] = Path.Combine(Folder, name);
+                string path;
+                if (local.TryGetValue(name, out path)) files[id] = path;
+            }
+            else if (record.Tag == 3)
+            {
+                // O campo 2 é o som de fundo. Os demais sons do ambiente já são eventos.
+                clips.Add(fields.FirstOrDefault(f => f.Tag == 2).Number);
+            }
+            else if (record.Tag == 4)
+            {
+                // Os IDs de itens não são arquivos. Cada opção traz a referência de áudio.
+                foreach (var option in fields.Where(f => f.Tag == 3 && f.Data != null))
+                    clips.Add(Fields(option.Data).FirstOrDefault(f => f.Tag == 2).Number);
+            }
+            else if (record.Tag == 5)
+            {
+                int fileId = fields.FirstOrDefault(f => f.Tag == 2).Number;
+                if (fileId > 0) tracks[id] = fileId;
             }
             else
             {
                 var options = fields.FirstOrDefault(f => f.Tag == 5 || f.Tag == 6);
                 if (options.Data != null)
+                {
                     events[id] = Fields(options.Data).Where(f => f.Tag == 1).Select(f => f.Number).ToArray();
+                    clips.UnionWith(events[id]);
+                }
             }
         }
 
-        var result = new Dictionary<int, string[]>();
+        // Uma música nunca entra no mixer de efeitos, mesmo com uma referência cruzada.
+        var music = tracks.Values.Where(files.ContainsKey).Select(key => files[key])
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        var songs = new HashSet<string>(music, StringComparer.OrdinalIgnoreCase);
+        foreach (int id in clips)
+        {
+            string path;
+            if (files.TryGetValue(id, out path) && !songs.Contains(path)) LocalClips.Add(id, path);
+        }
         foreach (var pair in events)
         {
-            var paths = pair.Value.Where(files.ContainsKey).Select(key => files[key])
+            var paths = pair.Value.Where(LocalClips.ContainsKey).Select(key => LocalClips[key])
                 .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-            if (paths.Length > 0) result.Add(pair.Key, paths);
+            if (paths.Length == 0) continue;
+            if (paths.Length > 32) throw new InvalidDataException(InvalidFormat);
+            Effects.Add(pair.Key, new Cue { Id = pair.Key, Words = "", Paths = paths });
         }
-        return result;
+        return music;
     }
 
     // Leitor limitado aos tipos de campo usados pelo catálogo Protobuf.

@@ -34,6 +34,18 @@ sealed class CastMonitor : IDisposable
     readonly Stopwatch clock = Stopwatch.StartNew();
     readonly int width, height;
     readonly bool supportsOcr;
+    readonly Events events;
+    readonly GameGate gate = new GameGate();
+    readonly LogReader reader;
+    readonly Music music;
+    Music ambient;
+    readonly Random variation = new Random();
+    readonly Bitmap strip;
+    Bitmap logFrame;
+    byte[] logMask;
+    bool readingLog, wasActive;
+    int generation;
+    double nextHud, nextLog;
     readonly Action<bool> onPause;
     readonly Action<string> onError;
     Bitmap frame;
@@ -45,12 +57,17 @@ sealed class CastMonitor : IDisposable
 
     public static int PollInterval(Size size) { return size.Width * size.Height <= 90000 ? 4 : 8; }
 
-    public CastMonitor(Target target, Catalog catalog, SoundBus audio, bool supportsOcr,
+    public CastMonitor(Target target, Catalog catalog, SoundBus audio, Events events, bool supportsOcr,
         Action<bool> onPause, Action<string> onError)
     {
         this.target = target;
         this.catalog = catalog;
         this.audio = audio;
+        this.events = events;
+        events.Reset();
+        music = new Music(catalog.Music);
+        strip = new Bitmap(target.TopStrip.Width, target.TopStrip.Height, PixelFormat.Format32bppArgb);
+        if (supportsOcr && !target.LogArea.IsEmpty) reader = new LogReader();
         this.supportsOcr = supportsOcr;
         this.onPause = onPause;
         this.onError = onError;
@@ -62,6 +79,16 @@ sealed class CastMonitor : IDisposable
 
     void Release()
     {
+        gate.Observe(false, 0);
+        generation++;
+        music.Stop();
+        if (ambient != null) { ambient.Dispose(); ambient = null; }
+        if (logFrame != null) { logFrame.Dispose(); logFrame = null; }
+        if (reader != null) reader.Clear();
+        using (var g = Graphics.FromImage(strip)) g.Clear(Color.Black);
+        logMask = null;
+        nextHud = nextLog = 0;
+        events.Reset();
         session++;
         if (frame != null) frame.Dispose();
         frame = null;
@@ -69,35 +96,115 @@ sealed class CastMonitor : IDisposable
         matches = null;
         pending = false;
         nextOcr = 0;
-        audio.Clear();
+        audio.Stop();
     }
 
-    bool Ready()
+    bool Visible()
     {
         if (stopped) return false;
         switch (target.Check())
         {
             case Target.State.Changed:
-                onError("A janela mudou de lugar, de tamanho ou foi fechada. Marque a área de novo.");
+                onError("A janela ou o personagem mudou. Inicie de novo depois de entrar no jogo.");
                 return false;
             case Target.State.Hidden:
-                if (!paused)
-                {
-                    paused = true;
-                    timer.Interval = 100;
-                    Release();
-                    onPause(true);
-                }
+                Pause();
                 return false;
             default:
-                if (paused)
-                {
-                    paused = false;
-                    timer.Interval = PollInterval(target.Area.Size);
-                    onPause(false);
-                }
                 return true;
         }
+    }
+
+    void Pause()
+    {
+        gate.Observe(false, 0);
+        if (paused) return;
+        paused = true;
+        timer.Interval = 80;
+        Release();
+        onPause(true);
+    }
+
+    bool Ready()
+    {
+        if (!Visible()) return false;
+        double now = clock.Elapsed.TotalSeconds;
+        if (now < nextHud) return gate.Active;
+        nextHud = now + .04;
+        target.Capture(target.TopStrip, strip);
+        if (!Visible()) return false;
+        var hud = Hud.Read(strip);
+        if (!hud.Valid)
+        {
+            Pause();
+            return false;
+        }
+        if (!gate.Observe(true, now)) return false;
+        if (paused || !wasActive)
+        {
+            audio.Start();
+            if (!audio.Fast) { onError(audio.Error); return false; }
+            paused = false;
+            wasActive = true;
+            timer.Interval = PollInterval(target.Area.Size);
+            music.Start();
+            onPause(false);
+        }
+        int id = events.Health(hud.Health, now);
+        if (id != 0) Effect(id);
+        return true;
+    }
+
+    void Effect(int id)
+    {
+        if (!gate.Active || stopped || paused) return;
+        string stream;
+        if (id < 0)
+        {
+            if (!catalog.LocalClips.TryGetValue(-id, out stream)) return;
+        }
+        else
+        {
+            Cue cue;
+            if (!catalog.Effects.TryGetValue(id, out cue)) return;
+            if (!audio.StreamInstead(cue)) { audio.PlayEffect(cue); return; }
+            stream = cue.Paths[variation.Next(cue.Paths.Length)];
+        }
+        if (ambient != null) ambient.Dispose();
+        ambient = new Music(new[] { stream }, false, true);
+        ambient.Start();
+    }
+
+    void CheckLog()
+    {
+        double now = clock.Elapsed.TotalSeconds;
+        if (reader == null || readingLog || now < nextLog) return;
+        nextLog = now + .085;
+        var box = target.LogArea;
+        if (logFrame == null) logFrame = new Bitmap(box.Width, box.Height, PixelFormat.Format32bppArgb);
+        target.Capture(box, logFrame);
+        if (!Visible()) return;
+        var current = reader.Mask(logFrame);
+        if (SameMask(logMask, current)) return;
+        logMask = (byte[])current.Clone();
+        ReadLog(logMask, generation);
+    }
+
+    async void ReadLog(byte[] snapshot, int token)
+    {
+        readingLog = true;
+        var area = target.LogArea;
+        try
+        {
+            var lines = await Task.Run(() => reader.Read(snapshot, area.Width, area.Height));
+            if (stopped || token != generation || !Ready()) return;
+            foreach (int id in events.Observe(lines, clock.Elapsed.TotalSeconds)) Effect(id);
+        }
+        catch (Exception)
+        {
+            if (!stopped && token == generation) onError("Não foi possível ler o Server Log. Confira o OCR do Windows.");
+        }
+        finally { readingLog = false; }
     }
 
     void Tick()
@@ -118,8 +225,8 @@ sealed class CastMonitor : IDisposable
                 mask = new byte[width * height];
                 previous = new byte[width * height];
             }
-            target.Capture(frame);
-            if (!Ready()) return;
+            target.Capture(target.Area, frame);
+            if (!Visible()) return;
             var swap = previous;
             previous = mask;
             mask = swap;
@@ -131,6 +238,7 @@ sealed class CastMonitor : IDisposable
                 matches = null;
                 pending = false;
                 nextOcr = 0;
+                CheckLog();
                 return;
             }
             if (!SameMask(mask, previous))
@@ -144,6 +252,7 @@ sealed class CastMonitor : IDisposable
             if (!pending)
             {
                 Trigger();
+                CheckLog();
                 return;
             }
             double now = clock.Elapsed.TotalSeconds;
@@ -154,6 +263,7 @@ sealed class CastMonitor : IDisposable
                 nextOcr = now + .045;
                 Recognize((byte[])mask.Clone(), session);
             }
+            CheckLog();
         }
         catch (Exception)
         {
@@ -191,7 +301,7 @@ sealed class CastMonitor : IDisposable
         if (matches == null) return;
         double now = clock.Elapsed.TotalSeconds;
         foreach (var cue in matches)
-            if (filter.Fresh(cue, now)) audio.Play(cue);
+            if (filter.Fresh(cue, now) && !audio.Play(cue)) audio.PlayEffect(cue);
     }
 
     public void Dispose()
@@ -200,5 +310,7 @@ sealed class CastMonitor : IDisposable
         stopped = true;
         timer.Dispose();
         Release();
+        music.Dispose();
+        strip.Dispose();
     }
 }

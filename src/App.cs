@@ -10,8 +10,8 @@ using System.Windows.Forms;
 
 [assembly: AssemblyTitle("Spell Audio")]
 [assembly: AssemblyProduct("Spell Audio")]
-[assembly: AssemblyDescription("Efeitos sonoros locais para magias visíveis")]
-[assembly: AssemblyVersion("1.0.0.0")]
+[assembly: AssemblyDescription("Música e efeitos sonoros locais para o RubinOT")]
+[assembly: AssemblyVersion("1.1.0.0")]
 
 static class App
 {
@@ -170,17 +170,19 @@ sealed partial class MainWindow : Form
             supportsOcr = ocr;
             bool saved = !remember || Preferences.Save(next.Folder);
             int count = next.All.Count(c => audio.HasSound(c));
-            readyText = count == 1 ? "1 magia com som disponível" : count + " magias com som disponível";
-            readyHelp = "Ao iniciar, marque a área onde aparecem as palavras da magia.";
+            readyText = string.Format("{0} magias • {1} músicas • {2} efeitos no catálogo",
+                count, next.Music.Length, next.Effects.Count);
+            readyHelp = "Entre com o personagem e deixe as barras de vida e mana visíveis no topo. O Server Log é opcional.";
             if (audio.Cached < audio.Total)
                 readyHelp = string.Format("O Windows carregou {0} dos {1} arquivos de áudio.", audio.Cached, audio.Total);
             if (!saved) readyHelp = "A pasta funciona, mas o Windows não salvou a preferência.";
             if (!ocr)
             {
                 readyText = "Reconhecimento limitado";
-                readyHelp = "Sem OCR do Windows, só as oito frases com padrão visual podem ser reconhecidas.";
+                readyHelp = "Sem OCR, o Server Log fica desativado. Música, barra de vida e oito padrões de magia continuam disponíveis.";
             }
             Ready();
+            audio.PrepareCombat(next);
             return true;
         }
         catch (InvalidDataException ex) { Fail(ex.Message); }
@@ -217,10 +219,10 @@ sealed partial class MainWindow : Form
         if (!audio.Fast) { Fail(audio.Error); return; }
         const string consent =
             "Use o Spell Audio no RubinOT somente com autorização da equipe.\n\n" +
-            "O app lê a área marcada na janela em primeiro plano. Evite chats, notificações e dados pessoais. " +
-            "Magias de outros jogadores também podem acionar sons.\n\n" +
+            "Entre no jogo antes de iniciar. O app confere o título da janela e os 48 pixels do topo para detectar as barras de vida e mana. " +
+            "Magias de outros jogadores também podem acionar sons. Não inclua chats ou dados pessoais.\n\n" +
             "Ao confirmar, você terá 3 segundos para trazer o jogo para a frente. " +
-            "Depois, arraste o mouse ao redor das palavras amarelas acima do personagem. Esc cancela a seleção.\n\n" +
+            "Marque as palavras amarelas das magias. Depois marque as últimas linhas do Server Log com o horário ou pressione Enter para pular. Esc cancela.\n\n" +
             "Você tem autorização e quer iniciar?";
         if (MessageBox.Show(this, consent, "Iniciar leitura da tela", MessageBoxButtons.YesNo,
             MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
@@ -229,23 +231,25 @@ sealed partial class MainWindow : Form
         SetControls();
         try
         {
+            var events = new Events();
+            events.Load(catalog);
             Hide();
             await Task.Delay(3000);
             if (closing) return;
             IntPtr window = Target.Foreground();
-            Rectangle area;
+            Rectangle area, log;
             using (var picker = new AreaPicker())
             {
                 if (picker.ShowDialog() != DialogResult.OK) { Ready(); return; }
                 area = picker.Area;
+                log = picker.LogArea;
             }
             if (closing) return;
-            var target = new Target(window, area);
-            audio.Start();
-            if (!audio.Fast) { Fail(audio.Error); return; }
-            monitor = new CastMonitor(target, catalog, audio, supportsOcr, Paused, Stop);
-            Paused(false);
+            var target = new Target(window, area, log);
+            monitor = new CastMonitor(target, catalog, audio, events, supportsOcr, Paused, Stop);
+            State("Aguardando", "Conferindo as barras de vida e mana", "O áudio fica desligado até o app reconhecer a interface do jogo.", Tone.Working);
         }
+        catch (InvalidDataException ex) { Stop(ex.Message); }
         catch (ArgumentException ex) { Stop(ex.Message); }
         catch (Exception) { Stop("Não foi possível iniciar a leitura. Confira a área e tente de novo."); }
         finally
@@ -263,9 +267,9 @@ sealed partial class MainWindow : Form
     void Paused(bool paused)
     {
         if (paused)
-            State("Pausado", "Leitura em pausa", "Volte à janela selecionada e deixe a área visível para retomar.", Tone.Working);
+            State("Pausado", "Áudio em pausa", "Volte ao jogo e deixe as áreas marcadas e as barras superiores de vida e mana visíveis.", Tone.Working);
         else
-            State("Ativo", "Lendo a área selecionada", "Para encerrar a leitura e o áudio, clique em Parar.", Tone.Ready);
+            State("Ativo", "Áudio do jogo ativo", "Para encerrar a leitura, a música e os efeitos, clique em Parar.", Tone.Ready);
     }
 
     void Stop(string reason)
