@@ -1,28 +1,23 @@
-# Modelo de solicitação ao suporte do RubinOT
+# Pedido de avaliação à equipe do RubinOT
 
-**Assunto sugerido — Avaliação do Spell Audio 2.0.1 e proposta de integração de áudio no RTC**
+**Assunto sugerido — Uso do Spell Audio 2.0.1 no RTC**
 
 Olá, equipe do RubinOT!
 
-Desenvolvi o [Spell Audio](https://github.com/Kikoskia/Spell-Audio), um aplicativo gratuito e de código aberto para reproduzir músicas e efeitos durante o jogo. Antes de usá-lo no RTC ou recomendar o uso a outros jogadores, gostaria de pedir a avaliação de vocês sobre a [versão 2.0.1 para Windows](https://github.com/Kikoskia/Spell-Audio/releases/tag/v2.0.1).
+Desenvolvi o [Spell Audio](https://github.com/Kikoskia/Spell-Audio), um aplicativo gratuito e de código aberto para Windows que toca músicas e efeitos sonoros durante o jogo. Até agora, fiz os testes offline. Antes de usar o app no servidor ou divulgá-lo à comunidade, gostaria de confirmar com vocês se **o uso da [versão 2.0.1](https://github.com/Kikoskia/Spell-Audio/releases/tag/v2.0.1) é permitido no RTC**.
 
-**Vocês permitem o uso dessa versão no servidor?** O programa pode chamar atenção para informações que já aparecem na tela, inclusive ações de outros jogadores. Gostaria de confirmar quais recursos são permitidos pelas regras do RubinOT e se há restrições relacionadas ao anticheat.
+O app confere o título e o foco da janela, o ID do processo e as barras de vida e mana. Ele fica em silêncio no login e pausa quando o jogo perde o foco.
 
-- O app verifica o título e o foco da janela e procura as barras de vida e mana no topo. Foi projetado para ficar em silêncio no login e pausar quando o jogo perde o foco.
-- No modo automático, captura a área interna da janela para localizar os painéis, normalmente a cada quatro segundos. Entre essas capturas lê regiões menores, com frequências diferentes. A leitura mais rápida procura palavras de magia em intervalos solicitados de 4 a 8 ms. O modo manual restringe a captura à faixa superior e às áreas de magia e registro escolhidas pelo usuário.
-- Usa processamento de imagem e OCR local do Windows. Pode reconhecer palavras de magia, mudanças na vida, mensagens do Server Log, avisos de conquistas e atualizações do Bestiário. Estima efeitos a partir de animações, da lista de batalha e do minimapa. O jogador também pode fornecer recortes locais de equipamentos e do mapa para associar sons e músicas.
-- O histórico opcional, desligado por padrão, sinaliza o primeiro saque observado de uma espécie por personagem. Salva apenas identificadores derivados localmente. As capturas podem incluir conversas e nomes. O programa não grava imagens ou transcrições e não envia dados.
-- Os áudios vêm da instalação do Tibia do próprio jogador. Desde a versão 2.0.1, o app mantém um cache dos efeitos decodificados em `%LOCALAPPDATA%\SpellAudio\cache-v1`, inclusive depois de fechar. Confere o conteúdo de cada arquivo de origem antes de reutilizar o efeito. As músicas ficam fora desse cache e nenhum áudio acompanha o projeto.
-- O Spell Audio não modifica o RTC, não abre o processo do jogo, não lê sua memória, não intercepta tráfego, não automatiza ações e não envia comandos.
+No modo automático, o app captura a área interna da janela, em geral a cada quatro segundos, para localizar os painéis. Entre essas capturas, analisa recortes menores com processamento de imagem e OCR do Windows. A busca por palavras de magia ocorre em intervalos programados de 4 a 8 ms. No modo manual, o app lê apenas a faixa superior e as áreas marcadas pelo jogador.
 
-Os testes foram feitos offline. O [guia técnico](https://github.com/Kikoskia/Spell-Audio/blob/v2.0.1/docs/REVISAO.md) detalha as áreas lidas, os intervalos, os dados locais e os testes. O [código da versão](https://github.com/Kikoskia/Spell-Audio/tree/v2.0.1) está disponível para revisão.
+O app pode reconhecer magias de outros jogadores, mensagens do Server Log e avisos na tela. Também analisa animações, a lista de batalha e o minimapa. Se o jogador ativar o histórico local por personagem, o app pode emitir um alerta quando uma espécie aparece pela primeira vez nas mensagens de saque.
 
-Há alguma restrição do RubinOT à leitura visual ou ao uso desse cache local? Entendo que a autorização de vocês para uso no servidor não substitui eventuais permissões dos titulares dos áudios.
+Os sons vêm da instalação do Tibia do jogador. O app mantém um cache local dos efeitos. Não salva capturas ou transcrições, não envia dados, não abre o processo do RTC, não lê sua memória, não intercepta tráfego nem automatiza ações.
 
-Se algum recurso for incompatível com as regras, poderiam indicar o que precisa ser removido ou ajustado? Há um ambiente de teste autorizado ou um procedimento específico para validar a versão antes de qualquer uso em servidor público?
+Deixei o [código da versão](https://github.com/Kikoskia/Spell-Audio/tree/v2.0.1) e a [revisão técnica](https://github.com/Kikoskia/Spell-Audio/blob/main/docs/REVISAO.md) disponíveis para análise. Algum recurso precisa de ajustes por causa das regras ou do anticheat? Há algum procedimento de teste que vocês recomendam?
 
-**O RTC já oferece uma interface oficial de eventos de áudio?** Caso ainda não exista, vocês considerariam oferecer um canal local, opcional e somente de leitura? O próprio cliente poderia decidir quais sons expor e informar quando iniciar ou parar a reprodução, quais IDs de efeito tocar juntos e quando mudar a música ou o ambiente. Isso permitiria sincronizar ataques, acertos, erros, bloqueios, criaturas e avisos do Bestiário sem depender de interpretação visual. Não seria necessário expor nomes, conversas, dados de conta, coordenadas ou informações ocultas.
+**O RTC já oferece ou poderia oferecer uma interface local de eventos de áudio, somente para leitura?** O cliente poderia informar os IDs dos efeitos, quando tocá-los, quais devem soar juntos e quando mudar a música ou o ambiente. Isso permitiria sincronizar o áudio sem depender da interpretação das imagens.
 
-Se preferirem implementar o recurso diretamente no RTC, fiquem à vontade para usar, adaptar e distribuir o código, inclusive em uma versão fechada. A [licença 0BSD](https://github.com/Kikoskia/Spell-Audio/blob/v2.0.1/LICENSE) cobre o código do Spell Audio. Os direitos sobre os áudios de terceiros continuam com os respectivos titulares.
+Se preferirem integrar o áudio diretamente ao RTC, fiquem à vontade para usar e adaptar o código, inclusive em uma versão fechada, conforme a [licença 0BSD](https://github.com/Kikoskia/Spell-Audio/blob/v2.0.1/LICENSE).
 
 Obrigado pela atenção!
