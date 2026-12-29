@@ -25,3 +25,6 @@ screenshots/
 sounds/
 pasta.txt
 eventos.txt
+*.sac
+*.sac.part
+cache-v1/

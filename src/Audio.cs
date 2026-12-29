@@ -121,19 +121,27 @@ static class Pcm
     }
 
     // Apresenta o Ogg ao decodificador do Windows sem criar uma cópia no disco.
-    static Task<StorageFile> Open(string path)
+    internal static byte[] ReadOgg(string path)
     {
         byte[] bytes;
+        if ((File.GetAttributes(path) & System.IO.FileAttributes.ReparsePoint) != 0)
+            throw new InvalidDataException("Use um arquivo de som local.");
         using (var file = File.OpenRead(path))
         using (var reader = new BinaryReader(file))
         {
             if (file.Length < 64 || file.Length > 16 * 1024 * 1024)
                 throw new InvalidDataException("Tamanho de áudio fora do limite.");
             bytes = reader.ReadBytes((int)file.Length);
+            if (bytes.Length != file.Length) throw new EndOfStreamException();
         }
         if (bytes.Length < 64 || !OggPage(bytes, 0))
             throw new InvalidDataException("Arquivo Ogg inválido.");
 
+        return bytes;
+    }
+
+    static Task<StorageFile> Open(byte[] bytes)
+    {
         return Sight.WaitFor(StorageFile.CreateStreamedFileAsync("efeito.ogg", async request =>
         {
             try
@@ -155,11 +163,97 @@ static class Pcm
         }, null));
     }
 
-    // Cada decodificador tem uma saída em memória, sem ligação com os alto-falantes.
-    public static async Task<float[]> Decode(string path, CancellationToken cancellation = default(CancellationToken))
+    // Cada tarefa usa seu próprio grafo em série. A entrada e a saída são
+    // exclusivas de um efeito. Acertos no cache não criam grafos de conversão.
+    internal sealed class Decoder : IDisposable
+    {
+        AudioGraph graph;
+
+        internal async Task<float[]> Decode(byte[] bytes, CancellationToken cancel)
+        {
+            // Sem saída física o grafo pode correr à frente do codec e inserir
+            // blocos de zeros. Não corte silêncio intencional. Confira a posição
+            // dos blocos numa nova leitura, com mais tempo para o codec.
+            List<int> previous = null;
+            for (int attempt = 0; attempt < 4; attempt++)
+            {
+                float[] samples = await ReadOnce(bytes, cancel, attempt).ConfigureAwait(false);
+                var gaps = BlankBlocks(samples);
+                if (gaps.Count == 0 || (previous != null && previous.SequenceEqual(gaps))) return samples;
+                previous = gaps;
+            }
+            throw new InvalidDataException("O Windows entregou blocos de áudio inconsistentes.");
+        }
+
+        internal static List<int> BlankBlocks(float[] samples)
+        {
+            // Uma lacuna pode ocupar só parte de um quadro do Windows.
+            const int block = Rate * Channels / 1000;
+            var result = new List<int>();
+            for (int i = 0; i <= samples.Length - block; i += block)
+            {
+                int end = i + block, at = i;
+                while (at < end && samples[at] == 0) at++;
+                if (at == end) result.Add(i);
+            }
+            return result;
+        }
+
+        async Task<float[]> ReadOnce(byte[] bytes, CancellationToken cancel, int attempt)
+        {
+            cancel.ThrowIfCancellationRequested();
+            try
+            {
+                if (graph == null) graph = await CreateGraph().ConfigureAwait(false);
+                return await FromMemory(bytes, cancel, attempt).ConfigureAwait(false);
+            }
+            catch (Exception)
+            {
+                Dispose();
+                cancel.ThrowIfCancellationRequested();
+            }
+            // Mantém o caminho anterior para versões do Windows e codecs
+            // que não consigam abrir a origem em memória.
+            return await DecodeFile(bytes, cancel, attempt).ConfigureAwait(false);
+        }
+
+        async Task<float[]> FromMemory(byte[] bytes, CancellationToken cancel, int attempt)
+        {
+            using (var stream = new InMemoryRandomAccessStream())
+            {
+                using (var writer = new DataWriter(stream))
+                {
+                    writer.WriteBytes(bytes);
+                    await Sight.WaitFor(writer.StoreAsync()).ConfigureAwait(false);
+                    writer.DetachStream();
+                }
+                stream.Seek(0);
+                cancel.ThrowIfCancellationRequested();
+                using (var source = Windows.Media.Core.MediaSource.CreateFromStream(stream, "audio/ogg"))
+                {
+                    var result = await Sight.WaitFor(graph.CreateMediaSourceAudioInputNodeAsync(source)).ConfigureAwait(false);
+                    using (var input = result.Node)
+                    {
+                        if (input == null) throw new InvalidDataException("Falha ao ler o efeito em memória.");
+                        return await ReadFrames(graph, input, input.Duration, cancel, attempt).ConfigureAwait(false);
+                    }
+                }
+            }
+        }
+
+        public void Dispose()
+        {
+            var previous = graph;
+            graph = null;
+            if (previous != null)
+                try { previous.Dispose(); } catch (COMException) { }
+        }
+    }
+
+    internal static async Task<float[]> DecodeFile(byte[] bytes, CancellationToken cancellation, int attempt = 0)
     {
         cancellation.ThrowIfCancellationRequested();
-        var file = await Open(path).ConfigureAwait(false);
+        var file = await Open(bytes).ConfigureAwait(false);
         cancellation.ThrowIfCancellationRequested();
         using (var graph = await CreateGraph().ConfigureAwait(false))
         {
@@ -168,56 +262,71 @@ static class Pcm
             if (result.FileInputNode == null)
                 throw new InvalidDataException("O Windows não conseguiu abrir o efeito.");
             using (var input = result.FileInputNode)
-            using (var output = graph.CreateFrameOutputNode(Format()))
+                return await ReadFrames(graph, input, input.Duration, cancellation, attempt).ConfigureAwait(false);
+        }
+    }
+
+    static async Task<float[]> ReadFrames(AudioGraph graph, IAudioInputNode input, TimeSpan duration,
+        CancellationToken cancellation, int attempt)
+    {
+        using (var timer = Pulse.NewTimer())
+        using (var output = graph.CreateFrameOutputNode(Format()))
+        {
+            input.Stop();
+            input.AddOutgoingConnection(output);
+            int length = checked((int)Math.Round(duration.TotalSeconds * Rate) * Channels);
+            if (length <= 0 || length > 120 * Rate * Channels)
+                throw new InvalidDataException("Duração do efeito fora do limite.");
+
+            float[] samples = new float[length];
+            int offset = 0;
+            int interval = Rate * Channels * (attempt == 0 ? 200 : attempt == 1 ? 100 : 60) / 1000;
+            int next = interval;
+            var done = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            TypedEventHandler<AudioGraph, object> read = delegate
             {
-                input.Stop();
-                input.AddOutgoingConnection(output);
-                int length = checked((int)Math.Round(input.Duration.TotalSeconds * Rate) * Channels);
-                if (length <= 0 || length > 120 * Rate * Channels)
-                    throw new InvalidDataException("Duração do efeito fora do limite.");
-
-                float[] samples = new float[length];
-                int offset = 0;
-                var done = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-                TypedEventHandler<AudioGraph, object> read = delegate
+                if (done.Task.IsCompleted) return;
+                try
                 {
-                    if (done.Task.IsCompleted) return;
-                    try
+                    using (var frame = output.GetFrame())
+                    using (var buffer = frame.LockBuffer(AudioBufferAccessMode.Read))
+                    using (var reference = buffer.CreateReference())
                     {
-                        using (var frame = output.GetFrame())
-                        using (var buffer = frame.LockBuffer(AudioBufferAccessMode.Read))
-                        using (var reference = buffer.CreateReference())
-                        {
-                            int count = Math.Min(length - offset, (int)buffer.Length / sizeof(float));
-                            if (count == 0) return;
-                            Marshal.Copy(Address(reference, count), samples, offset, count);
-                            offset += count;
-                        }
-                        if (offset >= length) done.TrySetResult(true);
+                        int count = Math.Min(length - offset, (int)buffer.Length / sizeof(float));
+                        if (count == 0) return;
+                        Marshal.Copy(Address(reference, count), samples, offset, count);
+                        offset += count;
                     }
-                    catch (Exception error) { done.TrySetException(error); }
-                };
-
-                using (cancellation.Register(() => done.TrySetCanceled()))
-                using (var timeout = new Timer(_ => done.TrySetException(
-                    new TimeoutException("O efeito demorou demais para carregar.")), null, length > MaxSamples ? 20000 : 6500, Timeout.Infinite))
-                {
-                    cancellation.ThrowIfCancellationRequested();
-                    graph.QuantumStarted += read;
-                    try
+                    if (offset >= length) done.TrySetResult(true);
+                    else if (offset >= next)
                     {
-                        input.Start();
-                        graph.Start();
-                        await done.Task.ConfigureAwait(false);
-                    }
-                    finally
-                    {
-                        graph.QuantumStarted -= read;
-                        graph.Stop();
+                        next = offset + interval;
+                        Pulse.NativeTimer.YieldToCodec(timer, attempt == 0 ? 500 : attempt == 1 ? 1200 : 3500);
                     }
                 }
-                return samples;
+                catch (Exception error) { done.TrySetException(error); }
+            };
+
+            using (cancellation.Register(() => done.TrySetCanceled()))
+            using (var timeout = new Timer(_ => done.TrySetException(
+                new TimeoutException("O efeito demorou demais para carregar.")), null, length > MaxSamples ? 50000 : 9000, Timeout.Infinite))
+            {
+                cancellation.ThrowIfCancellationRequested();
+                graph.QuantumStarted += read;
+                try
+                {
+                    input.Start();
+                    graph.Start();
+                    await done.Task.ConfigureAwait(false);
+                }
+                finally
+                {
+                    graph.QuantumStarted -= read;
+                    graph.Stop();
+                    graph.ResetAllNodes();
+                }
             }
+            return samples;
         }
     }
 }
@@ -258,6 +367,13 @@ sealed partial class SoundBus : IDisposable
         public readonly int FirstSignal;
         public LinkedListNode<string> Recent;
 
+        public Clip(short[] samples, int firstSignal)
+        {
+            Samples = samples;
+            FirstSignal = firstSignal;
+            Offset = StartAt(firstSignal);
+        }
+
         public Clip(float[] samples)
         {
             Samples = new short[samples.Length];
@@ -272,9 +388,14 @@ sealed partial class SoundBus : IDisposable
             if (first == samples.Length)
                 throw new InvalidDataException("O efeito só contém silêncio.");
             FirstSignal = first;
+            Offset = StartAt(first);
+        }
+
+        static int StartAt(int first)
+        {
             // Pula até 100 ms abaixo de -80 dBFS. Mantém 1 ms antes do ataque e o par estéreo.
             int samplesPerMs = Pcm.Rate * Pcm.Channels / 1000;
-            Offset = Math.Min(100 * samplesPerMs, Math.Max(0, (first & ~1) - samplesPerMs));
+            return Math.Min(100 * samplesPerMs, Math.Max(0, (first & ~1) - samplesPerMs));
         }
     }
 
@@ -312,7 +433,9 @@ sealed partial class SoundBus : IDisposable
                 if (available == 0) return "Preparando sons";
                 string state = cache.Count == available ? "Pronto" : !filled ? "Carregando" :
                     failed.Count > 0 ? "Cache parcial" : "Cache adaptativo";
-                return string.Format("{0} • {1}/{2} sons • {3} MiB", state, cache.Count, available, bytes / MiB);
+                string extra = disk == null ? "" : disk.Limited ? " • Disco indisponível" :
+                    disk.Restored > 0 ? " • " + disk.Restored + " reutilizados" : " • " + disk.Saved + " salvos";
+                return string.Format("{0} • {1}/{2} sons • {3} MiB", state, cache.Count, available, bytes / MiB) + extra;
             }
         }
     }
@@ -368,6 +491,7 @@ sealed partial class SoundBus : IDisposable
             muted = testOnly;
         }
 
+        if (!testOnly || testCache != null) disk = new LocalCache(testCache);
         available = book.LocalClips.Values.Distinct(StringComparer.OrdinalIgnoreCase).Count();
         var frequent = new List<Cue>(book.All);
         foreach (int id in new[] { 12, 20, 2008, 2771, 2772, 2787, 2803 })
@@ -414,7 +538,7 @@ sealed partial class SoundBus : IDisposable
             int workers = Math.Min(MaxDecoders, Math.Max(1, Environment.ProcessorCount / 2));
             var jobs = new Task[workers];
             for (int i = 0; i < workers; i++)
-                jobs[i] = Load(paths);
+                jobs[i] = Task.Run(() => Load(paths));
             await Task.WhenAll(jobs).ConfigureAwait(false);
             streams = await index.ConfigureAwait(false);
             if (!closed && Cached < Total)
@@ -477,13 +601,14 @@ sealed partial class SoundBus : IDisposable
 
     async Task Load(List<string> paths)
     {
+        using (var decoder = new Pcm.Decoder())
         while (!closed)
         {
             int i = Interlocked.Increment(ref nextPath) - 1;
             if (i >= paths.Count) return;
             try
             {
-                var clip = new Clip(await Pcm.Decode(paths[i], shutdown.Token).ConfigureAwait(false));
+                var clip = await GetClip(paths[i], shutdown.Token, decoder).ConfigureAwait(false);
                 lock (sync)
                 {
                     if (closed) return;
@@ -718,6 +843,7 @@ sealed partial class SoundBus : IDisposable
         {
             tasks[w] = Task.Run(async () =>
             {
+                using (var decoder = new Pcm.Decoder())
                 while (Fast)
                 {
                     int index = Interlocked.Increment(ref next);
@@ -728,7 +854,7 @@ sealed partial class SoundBus : IDisposable
                         if (bytes >= budget - MiB) return;
                         if (streams[path] && budget < MaxBytes) return;
                     }
-                    await Prefetch(path).ConfigureAwait(false);
+                    await Prefetch(path, decoder).ConfigureAwait(false);
                 }
             });
         }
@@ -737,14 +863,15 @@ sealed partial class SoundBus : IDisposable
 
     internal async Task PrepareVariants()
     {
+        using (var decoder = new Pcm.Decoder())
         foreach (string path in variants)
         {
             if (!Fast) return;
-            await Prefetch(path).ConfigureAwait(false);
+            await Prefetch(path, decoder).ConfigureAwait(false);
         }
     }
 
-    async Task Prefetch(string path)
+    async Task Prefetch(string path, Pcm.Decoder decoder)
     {
         Request request = null;
         while (request == null)
@@ -761,7 +888,7 @@ sealed partial class SoundBus : IDisposable
             }
             if (request == null) await Task.Delay(20).ConfigureAwait(false);
         }
-        await DecodeRequest(request).ConfigureAwait(false);
+        await DecodeRequest(request, decoder).ConfigureAwait(false);
     }
 
     public bool PlayEffect(Cue cue)
@@ -836,15 +963,19 @@ sealed partial class SoundBus : IDisposable
 
     void Schedule(Request request)
     {
-        Task.Run(() => DecodeRequest(request));
+        Task.Run(async () =>
+        {
+            using (var decoder = new Pcm.Decoder())
+                await DecodeRequest(request, decoder).ConfigureAwait(false);
+        });
     }
 
-    async Task DecodeRequest(Request request)
+    async Task DecodeRequest(Request request, Pcm.Decoder decoder)
     {
         Clip clip = null;
         try
         {
-            clip = new Clip(await Pcm.Decode(request.Path, shutdown.Token).ConfigureAwait(false));
+            clip = await GetClip(request.Path, shutdown.Token, decoder).ConfigureAwait(false);
         }
         catch (Exception) { } // Um arquivo inválido não interrompe as outras variantes.
         lock (sync)

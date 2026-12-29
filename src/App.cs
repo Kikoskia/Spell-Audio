@@ -11,7 +11,7 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Spell Audio")]
 [assembly: AssemblyProduct("Spell Audio")]
 [assembly: AssemblyDescription("Música e efeitos sonoros locais para o RubinOT")]
-[assembly: AssemblyVersion("2.0.0.0")]
+[assembly: AssemblyVersion("2.0.1.0")]
 
 static class App
 {

@@ -17,6 +17,7 @@ static class Tests
             if (args.Length == 0)
             {
                 CatalogTests.Run();
+                LocalCacheTests.Run();
                 VisionTests.Run();
                 HudTests.Run();
                 EventTests.Run();
@@ -37,11 +38,13 @@ static class Tests
                 Console.WriteLine("IDs de ambientes");
                 Console.WriteLine(string.Join(", ", book.Ambients.Keys.OrderBy(id => id)));
             }
-            else if ((args[0] == "audio" || args[0] == "musica" || args[0] == "cache") && args.Length <= 2)
+            else if ((args[0] == "audio" || args[0] == "musica" || args[0] == "cache" ||
+                args[0] == "cachelocal") && args.Length <= 2)
             {
                 var book = new Catalog(args.Length == 2 ? args[1] : Catalog.DefaultFolder());
                 Console.WriteLine("{0} efeitos, {1} arquivos de som e {2} músicas.", book.Effects.Count, book.LocalClips.Count, book.Music.Length);
                 if (args[0] == "musica") Task.Run(() => MusicTests.Run(book.Music)).GetAwaiter().GetResult();
+                else if (args[0] == "cachelocal") LocalCacheTests.Run(book);
                 else if (args[0] == "cache") Task.Run(() => AudioTests.FullCache(book)).GetAwaiter().GetResult();
                 else Task.Run(() => AudioTests.Run(book)).GetAwaiter().GetResult();
             }
@@ -50,7 +53,7 @@ static class Tests
             else if (args[0] == "tempo" && (args.Length == 2 || args.Length == 3))
                 Replay.Run(new Catalog(args.Length == 3 ? args[2] : Catalog.DefaultFolder()), args[1]);
             else
-                throw new ArgumentException("Use Testes.exe, Testes.exe ocr, Testes.exe [catalogo|audio|musica|cache] [Tibia], Testes.exe telas <pasta dos PNGs> ou Testes.exe tempo <pasta dos PNGs> [Tibia].");
+                throw new ArgumentException("Use Testes.exe, Testes.exe ocr, Testes.exe [catalogo|audio|musica|cache|cachelocal] [Tibia], Testes.exe telas <pasta dos PNGs> ou Testes.exe tempo <pasta dos PNGs> [Tibia].");
             return 0;
         }
         catch (Exception ex)

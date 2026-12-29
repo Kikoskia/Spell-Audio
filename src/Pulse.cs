@@ -55,16 +55,30 @@ sealed class Pulse : IDisposable
         finally { Interlocked.Exchange(ref posted, 0); }
     }
 
-    sealed class NativeTimer : WaitHandle
+    internal sealed class NativeTimer : WaitHandle
     {
         public NativeTimer(IntPtr handle) { SafeWaitHandle = new SafeWaitHandle(handle, true); }
+
+        // Só para o decodificador sem dispositivo de saída. O mixer não espera.
+        internal static void YieldToCodec(NativeTimer timer, int microseconds)
+        {
+            long due = -microseconds * 10L;
+            if (timer != null && SetWaitableTimer(timer.SafeWaitHandle, ref due, 0, IntPtr.Zero, IntPtr.Zero, false))
+                timer.WaitOne(10);
+            else Thread.Sleep(1);
+        }
+    }
+
+    internal static NativeTimer NewTimer()
+    {
+        const uint highResolution = 2, modifyAndWait = 0x00100002;
+        var handle = CreateTimer(IntPtr.Zero, IntPtr.Zero, highResolution, modifyAndWait);
+        return handle == IntPtr.Zero ? null : new NativeTimer(handle);
     }
 
     void Loop()
     {
-        const uint highResolution = 2, modifyAndWait = 0x00100002;
-        var handle = CreateTimer(IntPtr.Zero, IntPtr.Zero, highResolution, modifyAndWait);
-        using (var timer = handle == IntPtr.Zero ? null : new NativeTimer(handle))
+        using (var timer = NewTimer())
         {
             bool precise = timer != null;
             var waits = precise ? new WaitHandle[] { change, timer } : null;
