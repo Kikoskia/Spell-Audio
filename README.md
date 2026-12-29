@@ -6,7 +6,8 @@ O Spell Audio é um aplicativo para Windows que toca músicas e efeitos da sua i
 
 **[Baixar SpellAudio.exe para Windows x64](https://github.com/Kikoskia/Spell-Audio/releases/latest/download/SpellAudio.exe)** · [Versões e código-fonte](https://github.com/Kikoskia/Spell-Audio/releases) · [Revisão técnica](docs/REVISAO.md) · [Modelo de pedido ao suporte](docs/SUPORTE.md)
 
-> [!IMPORTANTE]
+> **Importante**
+>
 > A autorização para usar o aplicativo no RTC depende da equipe do RubinOT. Os testes foram feitos offline.
 
 ![Janela do Spell Audio 2.0 com uma pasta de exemplo, contagem do catálogo e progresso do carregamento](docs/interface.png)
